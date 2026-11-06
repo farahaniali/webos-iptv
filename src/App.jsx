@@ -42,6 +42,14 @@ export default function App() {
       // 461 = webOS Back, 27 = Escape, 8 = Backspace
       if (e.keyCode !== 461 && e.keyCode !== 27 && e.keyCode !== 8) return;
 
+      // If user is currently typing in an input or textarea, Backspace (8) should delete characters normally!
+      if (e.keyCode === 8) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable) {
+          return; // Let normal backspace deletion happen
+        }
+      }
+
       // If Player is active, let Player's own handler deal with it
       if (activeStream) return;
 
@@ -75,12 +83,12 @@ export default function App() {
 
     // 1. Font Size / Zoom scale
     const fontScales = {
-      compact: '14px',
-      standard: '16px',
-      large: '18px',
-      xlarge: '21px',
+      compact: '16px',
+      standard: '19px',
+      large: '22px',
+      xlarge: '26px',
     };
-    root.style.setProperty('--app-font-base', fontScales[uiConfig.fontSize] || '16px');
+    root.style.setProperty('--app-font-base', fontScales[uiConfig.fontSize] || '19px');
 
     // 2. Card Size
     const cardMins = {
@@ -212,6 +220,8 @@ export default function App() {
         streamUrl={activeStream.url}
         title={activeStream.title}
         mediaTracks={activeStream.mediaTracks}
+        mediaItem={activeStream.mediaItem}
+        resumeTime={activeStream.resumeTime || activeStream.mediaItem?.resumeTime || 0}
         isLive={activeStream.isLive}
         channelPlaylist={activeStream.channelPlaylist || []}
         initialIndex={activeStream.initialIndex || 0}

@@ -52,8 +52,8 @@ export default function Login({ onLoginSuccess }) {
     <div className="login-screen">
       <div className="login-card">
         <div className="login-header">
-          <div className="logo-icon-wrapper">
-            <Tv size={42} className="logo-icon" />
+          <div className="logo-icon-wrapper" style={{ padding: 0, background: 'transparent' }}>
+            <img src="/largeIcon.png" alt="Stream IPTV" style={{ width: 72, height: 72, borderRadius: 16, boxShadow: '0 8px 28px rgba(56, 189, 248, 0.45)' }} />
           </div>
           <h1>webOS IPTV Player</h1>
           <p>Connect your Xtream Codes API provider</p>

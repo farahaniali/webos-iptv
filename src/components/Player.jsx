@@ -3,9 +3,11 @@ import Hls from 'hls.js';
 import { 
   ArrowLeft, Play, Pause, Volume2, VolumeX, Maximize, AlertCircle, 
   MessageSquare, Music, RotateCcw, RotateCw, Check,
-  ChevronUp, ChevronDown, List, Star, Loader2
+  ChevronUp, ChevronDown, List, Star, Loader2, Globe, Search
 } from 'lucide-react';
 import { closeStreamSession } from '../services/xtream';
+import { searchSubtitles, downloadAndConvertSubtitle, cleanMediaTitle } from '../services/subtitles';
+import { savePlaybackProgress } from '../services/history';
 import config from '../config';
 
 const EMPTY_TRACKS = [];
@@ -15,6 +17,8 @@ export default function Player({
   streamUrl: initialStreamUrl, 
   title: initialTitle, 
   mediaTracks = EMPTY_MEDIA_TRACKS,
+  mediaItem = null,
+  resumeTime = 0,
   isLive = false, 
   channelPlaylist = [], 
   initialIndex = 0,
@@ -64,6 +68,69 @@ export default function Player({
   const [showAudioMenu, setShowAudioMenu] = useState(false);
   const [showSubMenu, setShowSubMenu] = useState(false);
 
+  // Online Subtitles State (Persian & English from OpenSubtitles)
+  const [onlineSubs, setOnlineSubs] = useState([]);
+  const [searchingOnlineSubs, setSearchingOnlineSubs] = useState(false);
+  const [downloadingSubId, setDownloadingSubId] = useState(null);
+  const [selectedLanguageFilter, setSelectedLanguageFilter] = useState('all'); // 'all' | 'per' | 'eng'
+  const [searchTitleInput, setSearchTitleInput] = useState('');
+  const [showCustomSearch, setShowCustomSearch] = useState(false);
+  const [downloadedOnlineTracks, setDownloadedOnlineTracks] = useState([]);
+  const downloadedOnlineTracksRef = useRef([]);
+
+  useEffect(() => {
+    downloadedOnlineTracksRef.current = downloadedOnlineTracks;
+  }, [downloadedOnlineTracks]);
+
+  // Cleanup downloaded SRT blob URLs when unmounting/exiting player
+  useEffect(() => {
+    return () => {
+      downloadedOnlineTracksRef.current.forEach((track) => {
+        if (track.src && track.src.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(track.src);
+          } catch (e) {}
+        }
+      });
+      activeCuesRef.current = [];
+    };
+  }, []);
+
+  // Watch progress & resume state
+  const hasResumedRef = useRef(false);
+  const [showResumeToast, setShowResumeToast] = useState(false);
+  const [resumedFromTime, setResumedFromTime] = useState(0);
+  const resumeToastTimeoutRef = useRef(null);
+  const lastProgressSaveRef = useRef(0);
+
+  // Active cues for direct DOM subtitle renderer (guarantees subtitles show on all Smart TVs / browsers)
+  // Use a ref so handleTimeUpdate (registered as a persistent event listener) always reads the latest cues
+  // without needing to be re-registered — avoids the stale closure trap.
+  const [activeCues, setActiveCues] = useState([]);
+  const activeCuesRef = useRef([]);
+  const [currentSubtitleText, setCurrentSubtitleText] = useState('');
+
+  // Subtitle font size state (px). Persisted in a ref for instant access in event handlers.
+  const [subtitleFontSize, setSubtitleFontSize] = useState(26);
+  const SUBTITLE_FONT_SIZES = [18, 22, 26, 32, 38, 46];
+
+  // Subtitle font family
+  const [subtitleFont, setSubtitleFont] = useState('default');
+  const SUBTITLE_FONTS = [
+    { id: 'default', label: 'Default', family: 'system-ui, sans-serif' },
+    { id: 'vazirmatn', label: 'Vazirmatn (فارسی)', family: "'Vazirmatn', sans-serif" },
+    { id: 'nunito', label: 'Nunito', family: "'Nunito', sans-serif" },
+    { id: 'lora', label: 'Lora (Serif)', family: "'Lora', serif" },
+  ];
+
+  // Subtitle display style
+  const [subtitleStyle, setSubtitleStyle] = useState('boxed');
+  const SUBTITLE_STYLES = [
+    { id: 'boxed', label: 'Boxed' },
+    { id: 'outline', label: 'Outline' },
+    { id: 'shadow', label: 'Drop Shadow' },
+  ];
+
   const externalSubtitleTracks = mediaTracks?.subtitles ?? EMPTY_TRACKS;
   const resolveTrackUrl = (src) => {
     if (!src || /^https?:\/\//i.test(src)) return src;
@@ -102,8 +169,47 @@ export default function Player({
     }, 3500);
   };
 
+  const flushPlaybackProgress = () => {
+    const activeProfileId = profileId || profile?.id;
+    if (!isLive && activeProfileId && videoRef.current) {
+      const cur = videoRef.current.currentTime || 0;
+      const dur = videoRef.current.duration || duration || 0;
+      if (cur > 5) {
+        savePlaybackProgress(activeProfileId, {
+          mediaType: mediaItem?.type || (mediaItem?.season ? 'series' : 'vod'),
+          mediaId: mediaItem?.id || activeTitle,
+          seriesId: mediaItem?.seriesId || mediaItem?.id,
+          season: mediaItem?.season,
+          episode: mediaItem?.episode,
+          episodeId: mediaItem?.episodeId,
+          title: activeTitle,
+          currentTime: cur,
+          duration: dur,
+        });
+      }
+    }
+  };
+
+  const performResumeSeek = () => {
+    const targetResume = resumeTime || mediaItem?.resumeTime || 0;
+    if (!isLive && targetResume > 10 && !hasResumedRef.current && videoRef.current) {
+      hasResumedRef.current = true;
+      try {
+        videoRef.current.currentTime = targetResume;
+        setCurrentTime(targetResume);
+        setResumedFromTime(targetResume);
+        setShowResumeToast(true);
+        if (resumeToastTimeoutRef.current) clearTimeout(resumeToastTimeoutRef.current);
+        resumeToastTimeoutRef.current = setTimeout(() => setShowResumeToast(false), 5500);
+      } catch (e) {
+        console.warn('Resume seek error:', e);
+      }
+    }
+  };
+
   // Hard terminate currently playing stream before switching channel
   const closeCurrentStream = () => {
+    flushPlaybackProgress();
     const video = videoRef.current;
     if (retryDebounceRef.current) clearTimeout(retryDebounceRef.current);
     if (retryTimeoutRef.current) clearTimeout(retryTimeoutRef.current);
@@ -190,10 +296,46 @@ export default function Player({
     };
   }, []);
 
-  // Video time updates
+  // Keep activeCuesRef in sync so event handlers always see the latest value
+  useEffect(() => {
+    activeCuesRef.current = activeCues;
+  }, [activeCues]);
+
+  // Video time updates & direct DOM subtitle cue synchronization
   const handleTimeUpdate = () => {
     if (!videoRef.current || isSeeking) return;
-    setCurrentTime(videoRef.current.currentTime);
+    const now = videoRef.current.currentTime;
+    setCurrentTime(now);
+
+    // Read from the ref (never stale) instead of state closure
+    const cues = activeCuesRef.current;
+    if (cues && cues.length > 0) {
+      const match = cues.find((c) => now >= c.start && now <= c.end);
+      setCurrentSubtitleText(match ? match.text : '');
+    } else {
+      setCurrentSubtitleText('');
+    }
+
+    // Periodically save watch progress for movies & series (every 3 seconds)
+    const activeProfileId = profileId || profile?.id;
+    if (!isLive && activeProfileId && now > 5) {
+      const nowMs = Date.now();
+      if (nowMs - lastProgressSaveRef.current > 3000) {
+        lastProgressSaveRef.current = nowMs;
+        const dur = videoRef.current.duration || duration || 0;
+        savePlaybackProgress(activeProfileId, {
+          mediaType: mediaItem?.type || (mediaItem?.season ? 'series' : 'vod'),
+          mediaId: mediaItem?.id || activeTitle,
+          seriesId: mediaItem?.seriesId || mediaItem?.id,
+          season: mediaItem?.season,
+          episode: mediaItem?.episode,
+          episodeId: mediaItem?.episodeId,
+          title: activeTitle,
+          currentTime: now,
+          duration: dur,
+        });
+      }
+    }
   };
 
   // Inspect HTML5 Native Audio & Subtitle Tracks — only used when HLS.js is NOT available (native playback)
@@ -237,6 +379,7 @@ export default function Player({
     if (!videoRef.current) return;
     setDuration(videoRef.current.duration || 0);
     inspectNativeTracks();
+    performResumeSeek();
   };
 
   // Remote controls & keyboard navigation
@@ -254,6 +397,13 @@ export default function Player({
       case 461: // webOS Back button
       case 27: // Escape / PC Back
       case 8: // Backspace
+        // When user is typing inside an input field (like subtitle search input), Backspace (8) should delete text, NOT close the modal!
+        if (e.keyCode === 8) {
+          const activeTag = document.activeElement?.tagName;
+          if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable) {
+            return; // Let standard character deletion take place
+          }
+        }
         e.preventDefault();
         if (showChannelDrawer) {
           setShowChannelDrawer(false);
@@ -261,6 +411,7 @@ export default function Player({
           setShowAudioMenu(false);
           setShowSubMenu(false);
         } else {
+          flushPlaybackProgress();
           onBack();
         }
         break;
@@ -411,7 +562,9 @@ export default function Player({
           fragLoadingTimeOut:         isFast ? 10000 : 20000,
           fragLoadingMaxRetry:        Infinity,
           fragLoadingRetryDelay:      isFast ? 1000  : 1500,
-          renderTextTracksNatively: false, // must be false for manual subtitle control to work
+          // Let HLS.js expose subtitle cues through the WebOS text-track renderer.
+          // Manual selection still controls subtitleTrack/subtitleDisplay below.
+          renderTextTracksNatively: true,
         });
         hlsRef.current = hls;
 
@@ -425,6 +578,7 @@ export default function Player({
           setError(null);
           video.play().catch(() => setIsPlaying(false));
           syncHlsTracks(hls);
+          performResumeSeek();
         });
 
         hls.on(Hls.Events.FRAG_LOADED, () => {
@@ -494,6 +648,7 @@ export default function Player({
     }
 
     return () => {
+      flushPlaybackProgress();
       if (profile && currentChannel?.stream_id) {
         closeStreamSession(profile.serverUrl, profile.username, profile.password, currentChannel.stream_id);
       }
@@ -538,6 +693,7 @@ export default function Player({
         id: i,
         name: t.name || t.lang || `Audio ${i + 1}`,
         lang: t.lang || '',
+        source: 'hls',
       })));
       setSelectedAudioTrack(hls.audioTrack >= 0 ? hls.audioTrack : 0);
     }
@@ -548,6 +704,7 @@ export default function Player({
         id: i,
         name: t.name || t.lang || `Subtitle ${i + 1}`,
         lang: t.lang || '',
+        source: 'hls',
       }));
       setSubtitleTracks([...externalSubtitleTracks, ...hlsSubtitles]);
       // Default off — user enables via menu
@@ -577,25 +734,113 @@ export default function Player({
   const selectSubtitle = (id) => {
     const selectedTrack = subtitleTracks.find((track) => track.id === id);
     const hlsId = typeof id === 'number' ? id : -1;
-    if (hlsRef.current && hlsId >= 0) {
-      if (id < 0) {
-        // Turn off subtitles
-        hlsRef.current.subtitleDisplay = false;
-        hlsRef.current.subtitleTrack = -1;
-      } else {
+    const isHlsSubtitle = selectedTrack?.source === 'hls';
+    const isExternalSubtitle = Boolean(selectedTrack?.src);
+    const isOnlineSubtitle = selectedTrack?.source === 'online';
+
+    // If an online/parsed track is chosen, load its cues for DOM rendering
+    if (selectedTrack?.cues && Array.isArray(selectedTrack.cues)) {
+      setActiveCues(selectedTrack.cues);
+      activeCuesRef.current = selectedTrack.cues;
+    } else if (id === -1 || (selectedTrack && !selectedTrack.cues)) {
+      // Only clear cues if user explicitly chose "Off" or a non-cue track
+      setActiveCues([]);
+      activeCuesRef.current = [];
+      setCurrentSubtitleText('');
+    }
+    // If selectedTrack is undefined (stale closure), don't touch activeCues
+
+    if (hlsRef.current) {
+      if (isHlsSubtitle) {
         hlsRef.current.subtitleTrack = hlsId;
         hlsRef.current.subtitleDisplay = true;
+      } else {
+        // HLS subtitle rendering and native <track> rendering are mutually exclusive.
+        hlsRef.current.subtitleDisplay = false;
+        hlsRef.current.subtitleTrack = -1;
       }
     }
+
     // Native text tracks fallback
     if (videoRef.current?.textTracks?.length > 0) {
       for (let i = 0; i < videoRef.current.textTracks.length; i++) {
-        const trackId = selectedTrack?.nativeId ?? subtitleTracks.indexOf(selectedTrack);
-        videoRef.current.textTracks[i].mode = (trackId === i && id !== -1) ? 'showing' : 'hidden';
+        const trackId = selectedTrack?.nativeId ?? (
+          isExternalSubtitle ? subtitleTracks
+            .filter((track) => track.src)
+            .indexOf(selectedTrack) : -1
+        );
+        videoRef.current.textTracks[i].mode = (
+          trackId === i && isExternalSubtitle
+        ) ? 'showing' : 'hidden';
       }
     }
     setSelectedSubtitleTrack(id);
     setShowSubMenu(false);
+  };
+
+  // Search online subtitles for this movie/series from OpenSubtitles
+  const handleSearchOnlineSubtitles = async (overrideTitle = null) => {
+    const queryTitle = overrideTitle || searchTitleInput || mediaItem?.title || activeTitle;
+    const season = mediaItem?.season;
+    const episode = mediaItem?.episode;
+
+    setSearchingOnlineSubs(true);
+    try {
+      const results = await searchSubtitles({
+        title: queryTitle,
+        season,
+        episode,
+        lang: 'eng,per',
+      });
+      setOnlineSubs(results);
+    } catch (err) {
+      console.error('Failed to search online subtitles:', err);
+    } finally {
+      setSearchingOnlineSubs(false);
+    }
+  };
+
+  // Download selected subtitle and attach it to the video player
+  const handleSelectOnlineSubtitle = async (sub) => {
+    setDownloadingSubId(sub.id);
+    try {
+      const { blobUrl, cues } = await downloadAndConvertSubtitle(sub.downloadUrl);
+      const newTrackId = `online-${sub.id}`;
+      const newTrack = {
+        id: newTrackId,
+        name: `[${sub.language === 'Persian' ? 'FA' : 'EN'}] ${sub.fileName || sub.language}`,
+        src: blobUrl,
+        cues,
+        lang: sub.langCode === 'per' ? 'fa' : 'en',
+        source: 'online',
+      };
+
+      setDownloadedOnlineTracks((prev) => [...prev, newTrack]);
+      setSubtitleTracks((prev) => [...prev.filter((t) => t.id !== newTrackId), newTrack]);
+
+      // Activate immediately — set cues directly (no setTimeout/selectSubtitle which suffers
+      // from stale closure reading old subtitleTracks state and wiping cues back to [])
+      setActiveCues(cues);
+      activeCuesRef.current = cues; // Ensure handleTimeUpdate sees it immediately
+      setSelectedSubtitleTrack(newTrackId);
+
+      // Disable HLS native subtitles so our DOM overlay is the only renderer
+      if (hlsRef.current) {
+        hlsRef.current.subtitleDisplay = false;
+        hlsRef.current.subtitleTrack = -1;
+      }
+
+      // Hide native text tracks
+      if (videoRef.current?.textTracks?.length > 0) {
+        for (let i = 0; i < videoRef.current.textTracks.length; i++) {
+          videoRef.current.textTracks[i].mode = 'hidden';
+        }
+      }
+    } catch (err) {
+      alert(`Could not download subtitle: ${err.message}`);
+    } finally {
+      setDownloadingSubId(null);
+    }
   };
 
   const togglePlay = () => {
@@ -646,7 +891,7 @@ export default function Player({
         onLoadedMetadata={handleLoadedMetadata}
         onError={() => setError('Failed to play stream or media container.')}
       >
-        {externalSubtitleTracks.map((track) => (
+        {[...externalSubtitleTracks, ...downloadedOnlineTracks].map((track) => (
           <track
             key={track.id}
             kind={track.kind || 'subtitles'}
@@ -657,6 +902,18 @@ export default function Player({
         ))}
       </video>
 
+      {/* Direct On-Screen Subtitle Renderer (Guarantees subtitle visibility on all devices) */}
+      {currentSubtitleText && (
+        <div className="onscreen-subtitle-container" style={{ pointerEvents: 'none' }}>
+          <div className={`onscreen-subtitle-box sub-style-${subtitleStyle}`}
+               style={{ fontFamily: SUBTITLE_FONTS.find(f => f.id === subtitleFont)?.family || 'system-ui' }}>
+            {currentSubtitleText.split('\n').map((line, i) => (
+              <div key={i} className="onscreen-subtitle-line" style={{ fontSize: `${subtitleFontSize}px` }}>{line}</div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Reconnecting HUD overlay (auto-retrying indefinitely without terminating playback) */}
       {isRetrying && (
         <div className="stream-reconnecting-overlay">
@@ -665,6 +922,27 @@ export default function Player({
             <h3>Stream Connection Interrupted</h3>
             <p>Reconnecting automatically{retryCount > 0 ? ` (Attempt #${retryCount})` : ''}...</p>
           </div>
+        </div>
+      )}
+
+      {/* Resume Notification Toast */}
+      {showResumeToast && (
+        <div className="resume-notification-toast">
+          <div className="resume-toast-info">
+            <span>Resumed from <strong>{formatTime(resumedFromTime)}</strong></span>
+          </div>
+          <button 
+            className="resume-toast-restart-btn"
+            onClick={() => {
+              if (videoRef.current) {
+                videoRef.current.currentTime = 0;
+                setCurrentTime(0);
+              }
+              setShowResumeToast(false);
+            }}
+          >
+            Start from beginning
+          </button>
         </div>
       )}
 
@@ -753,9 +1031,170 @@ export default function Player({
 
       {showSubMenu && (
         <div className="track-select-modal" onClick={() => setShowSubMenu(false)}>
-          <div className="track-menu-content" onClick={(e) => e.stopPropagation()}>
-            <h3>Subtitles</h3>
-            <div className="tracks-list">
+          <div className="track-menu-content online-subs-menu-content" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ margin: 0 }}>Subtitles</h3>
+              {!isLive && (
+                <button
+                  className="search-online-sub-btn"
+                  onClick={() => {
+                    if (onlineSubs.length === 0) handleSearchOnlineSubtitles();
+                    setShowCustomSearch(!showCustomSearch);
+                  }}
+                >
+                  <Globe size={15} />
+                  <span>{onlineSubs.length > 0 ? 'Internet Subtitles' : 'Search Subtitles Online'}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Online Subtitle Search Bar / Options */}
+            {!isLive && (
+              <div className="online-subs-panel">
+                <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                  <input
+                    type="text"
+                    className="online-sub-input"
+                    placeholder="Search movie/series title on OpenSubtitles..."
+                    defaultValue={mediaItem?.title || cleanMediaTitle(activeTitle)}
+                    onChange={(e) => setSearchTitleInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSearchOnlineSubtitles(e.target.value);
+                    }}
+                  />
+                  <button
+                    className="online-sub-search-action-btn"
+                    onClick={() => handleSearchOnlineSubtitles()}
+                    disabled={searchingOnlineSubs}
+                  >
+                    {searchingOnlineSubs ? <Loader2 size={16} className="spinner" /> : <Search size={16} />}
+                    <span>Search</span>
+                  </button>
+                </div>
+
+                {mediaItem?.type === 'series' && (
+                  <div className="sub-episode-hint">
+                    Series: <strong>{mediaItem.title}</strong> (S{mediaItem.season || '1'}E{mediaItem.episode || '1'})
+                  </div>
+                )}
+
+                {/* Language filter pills */}
+                <div className="lang-filter-pills">
+                  <span style={{ fontSize: '12px', color: '#94a3b8' }}>Language:</span>
+                  <button
+                    className={`lang-pill ${selectedLanguageFilter === 'all' ? 'active' : ''}`}
+                    onClick={() => setSelectedLanguageFilter('all')}
+                  >
+                    All ({onlineSubs.length})
+                  </button>
+                  <button
+                    className={`lang-pill ${selectedLanguageFilter === 'per' ? 'active' : ''}`}
+                    onClick={() => setSelectedLanguageFilter('per')}
+                  >
+                    🇮🇷 Persian ({onlineSubs.filter((s) => s.langCode === 'per').length})
+                  </button>
+                  <button
+                    className={`lang-pill ${selectedLanguageFilter === 'eng' ? 'active' : ''}`}
+                    onClick={() => setSelectedLanguageFilter('eng')}
+                  >
+                    🇬🇧 English ({onlineSubs.filter((s) => s.langCode === 'eng').length})
+                  </button>
+                </div>
+
+                {/* Online Subtitles Results List */}
+                {searchingOnlineSubs && (
+                  <div className="online-subs-loading">
+                    <Loader2 size={24} className="spinner" />
+                    <span>Searching OpenSubtitles.org...</span>
+                  </div>
+                )}
+
+                {onlineSubs.length > 0 && !searchingOnlineSubs && (
+                  <div className="online-subs-list">
+                    <div style={{ fontSize: '12px', color: '#38bdf8', fontWeight: 600, padding: '4px 0' }}>
+                      Available Online Subtitles (click to download & sync):
+                    </div>
+                    {onlineSubs
+                      .filter((s) => selectedLanguageFilter === 'all' || s.langCode === selectedLanguageFilter)
+                      .slice(0, 15)
+                      .map((sub) => (
+                        <button
+                          key={sub.id}
+                          className="online-sub-item-btn"
+                          disabled={downloadingSubId === sub.id}
+                          onClick={() => handleSelectOnlineSubtitle(sub)}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                            <span className={`sub-lang-tag ${sub.langCode}`}>
+                              {sub.langCode === 'per' ? 'FA' : 'EN'}
+                            </span>
+                            <span className="online-sub-filename" title={sub.fileName}>
+                              {sub.fileName}
+                            </span>
+                          </div>
+                          {downloadingSubId === sub.id ? (
+                            <Loader2 size={16} className="spinner" />
+                          ) : (
+                            <span className="sub-download-action">Load</span>
+                          )}
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '10px', marginTop: '10px' }}>
+              <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Subtitle Font Size:</span>
+              <div className="subtitle-font-size-selector">
+                {SUBTITLE_FONT_SIZES.map((size) => (
+                  <button
+                    key={size}
+                    className={`font-size-pill ${subtitleFontSize === size ? 'active' : ''}`}
+                    onClick={() => setSubtitleFontSize(size)}
+                  >
+                    {size === 18 ? 'XS' : size === 22 ? 'S' : size === 26 ? 'M' : size === 32 ? 'L' : size === 38 ? 'XL' : 'XXL'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '10px', marginTop: '10px' }}>
+              <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Font:</span>
+              <div className="subtitle-font-size-selector">
+                {SUBTITLE_FONTS.map((f) => (
+                  <button
+                    key={f.id}
+                    className={`font-size-pill ${subtitleFont === f.id ? 'active' : ''}`}
+                    onClick={() => setSubtitleFont(f.id)}
+                    style={{ fontFamily: f.family }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '10px', marginTop: '10px' }}>
+              <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Style:</span>
+              <div className="subtitle-font-size-selector">
+                {SUBTITLE_STYLES.map((s) => (
+                  <button
+                    key={s.id}
+                    className={`font-size-pill ${subtitleStyle === s.id ? 'active' : ''}`}
+                    onClick={() => setSubtitleStyle(s.id)}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '10px', marginTop: '10px' }}>
+              <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Active & Stream Tracks:</span>
+            </div>
+
+            <div className="tracks-list" style={{ marginTop: '8px' }}>
               <button
                 className={`track-item-btn ${selectedSubtitleTrack === -1 ? 'active' : ''}`}
                 onClick={() => selectSubtitle(-1)}
@@ -788,7 +1227,7 @@ export default function Player({
       <div className={`player-controls-overlay ${showControls ? 'visible' : 'hidden'}`}>
         {/* Top Header */}
         <div className="player-header">
-          <button className="control-btn" onClick={onBack} title="Back">
+          <button className="control-btn" onClick={() => { flushPlaybackProgress(); onBack(); }} title="Back">
             <ArrowLeft size={28} />
           </button>
           <div className="header-info">

@@ -18,47 +18,65 @@ function iptvCorsProxyPlugin() {
         }
 
         const rawTarget = decodeURIComponent(req.url.slice(queryIndex + 8));
-        try {
-          const parsed = urlModule.parse(rawTarget);
-          const client = parsed.protocol === 'https:' ? https : http;
 
-          const options = {
-            hostname: parsed.hostname,
-            port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
-            path: parsed.path,
-            method: req.method,
-            headers: {
-              ...req.headers,
-              host: parsed.host,
-              'user-agent': req.headers['user-agent'] || 'VLC/3.0.18 LibVLC/3.0.18',
-            },
-          };
-
-          const proxyReq = client.request(options, (proxyRes) => {
-            // Forward headers and add CORS headers
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-            res.setHeader('Access-Control-Allow-Headers', '*');
-
-            res.writeHead(proxyRes.statusCode, proxyRes.headers);
-            proxyRes.pipe(res);
-          });
-
-          proxyReq.on('error', (err) => {
-            console.error('Proxy forward error:', err.message);
+        function forwardRequest(targetUrl, redirectCount = 0) {
+          if (redirectCount > 5) {
             res.statusCode = 502;
-            res.end(JSON.stringify({ error: `Proxy failed to connect to IPTV server: ${err.message}` }));
-          });
-
-          if (req.method === 'POST') {
-            req.pipe(proxyReq);
-          } else {
-            proxyReq.end();
+            res.end(JSON.stringify({ error: 'Too many redirects' }));
+            return;
           }
-        } catch (e) {
-          res.statusCode = 500;
-          res.end(JSON.stringify({ error: e.message }));
+
+          try {
+            const parsed = urlModule.parse(targetUrl);
+            const client = parsed.protocol === 'https:' ? https : http;
+
+            const options = {
+              hostname: parsed.hostname,
+              port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+              path: parsed.path,
+              method: req.method,
+              headers: {
+                ...req.headers,
+                host: parsed.host,
+                'user-agent': req.headers['user-agent'] || 'VLSub 0.10.2',
+              },
+            };
+
+            const proxyReq = client.request(options, (proxyRes) => {
+              // Handle HTTP redirects (301, 302, 307, 308)
+              if ([301, 302, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
+                const nextUrl = urlModule.resolve(targetUrl, proxyRes.headers.location);
+                forwardRequest(nextUrl, redirectCount + 1);
+                return;
+              }
+
+              // Forward headers and add CORS headers
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+              res.setHeader('Access-Control-Allow-Headers', '*');
+
+              res.writeHead(proxyRes.statusCode, proxyRes.headers);
+              proxyRes.pipe(res);
+            });
+
+            proxyReq.on('error', (err) => {
+              console.error('Proxy forward error:', err.message);
+              res.statusCode = 502;
+              res.end(JSON.stringify({ error: `Proxy failed to connect: ${err.message}` }));
+            });
+
+            if (req.method === 'POST') {
+              req.pipe(proxyReq);
+            } else {
+              proxyReq.end();
+            }
+          } catch (e) {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ error: e.message }));
+          }
         }
+
+        forwardRequest(rawTarget);
       });
     },
   };

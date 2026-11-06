@@ -367,6 +367,147 @@ input:focus,
   color: var(--text-muted);
 }
 
+/* ================= HOME / STREAMING LANDING PAGE ================= */
+.home-view {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 28px 48px;
+  background:
+    radial-gradient(circle at 75% 0%, rgba(37, 99, 235, .12), transparent 34%),
+    var(--bg-main);
+}
+
+.hero-banner {
+  min-height: 310px;
+  border-radius: 16px;
+  background-color: #111827;
+  background-position: center;
+  background-size: cover;
+  display: flex;
+  align-items: flex-end;
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+  border: 1px solid rgba(255,255,255,.08);
+  box-shadow: 0 18px 45px rgba(0,0,0,.3);
+}
+
+.hero-copy {
+  max-width: 560px;
+  padding: 38px;
+}
+
+.hero-kicker {
+  color: #60a5fa;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1.8px;
+}
+
+.hero-copy h1 {
+  font-size: clamp(28px, 4vw, 48px);
+  line-height: 1.05;
+  margin: 10px 0 12px;
+}
+
+.hero-copy p {
+  color: #cbd5e1;
+  line-height: 1.5;
+  max-width: 470px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hero-play-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  color: #fff;
+  font-weight: 700;
+}
+
+.hero-dots {
+  display: flex;
+  gap: 7px;
+  position: absolute;
+  bottom: 20px;
+  right: 24px;
+}
+
+.hero-dot {
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255,255,255,.4);
+  cursor: pointer;
+}
+
+.hero-dot.active {
+  width: 25px;
+  border-radius: 8px;
+  background: #60a5fa;
+}
+
+.home-welcome {
+  padding: 56px 38px;
+  min-height: 210px;
+  border-radius: 16px;
+  background: linear-gradient(120deg, #172554, #111827);
+}
+
+.home-welcome h1 { font-size: 34px; margin-bottom: 10px; }
+.home-welcome p { color: var(--text-muted); }
+
+.home-row {
+  margin-top: 32px;
+}
+
+.home-row-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.home-row-heading h2 {
+  font-size: 21px;
+  letter-spacing: -.2px;
+}
+
+.home-see-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #93c5fd;
+  background: transparent;
+  border: 0;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.home-card-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(155px, 190px);
+  gap: 16px;
+  overflow-x: auto;
+  padding: 4px 4px 14px;
+}
+
+.home-card-row .media-card {
+  min-width: 0;
+}
+
+.home-empty {
+  color: var(--text-muted);
+  padding: 20px 0;
+}
+
 /* Categories + Media Split View */
 .content-body {
   display: flex;
@@ -448,9 +589,9 @@ input:focus,
 }
 
 .media-card {
+  position: relative;
   background: var(--bg-card);
   border-radius: 10px;
-  overflow: hidden;
   cursor: pointer;
   transition: transform 0.2s, box-shadow 0.2s;
   display: flex;
@@ -458,9 +599,11 @@ input:focus,
   border: 1px solid rgba(255, 255, 255, 0.04);
 }
 
-.media-card:hover {
+.media-card:hover,
+.media-card:focus {
   transform: translateY(-4px);
   box-shadow: 0 10px 20px rgba(0, 0, 0, 0.4);
+  z-index: 999; /* Ensure hovered card and its popup sit on top of sibling cards */
 }
 
 .poster-wrapper {
@@ -472,6 +615,8 @@ input:focus,
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  border-top-left-radius: 9px;
+  border-top-right-radius: 9px;
 }
 
 .poster-wrapper img {
@@ -774,23 +919,106 @@ input:focus,
 }
 
 .episode-item {
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   padding: 12px 14px;
   background: #0f172a;
   border-radius: 8px;
   cursor: pointer;
   border: 1px solid rgba(255, 255, 255, 0.04);
+  overflow: hidden;
 }
 
-.episode-item:hover {
+.episode-item.last-watched {
+  background: rgba(14, 165, 233, 0.15);
+  border: 1.5px solid #38bdf8;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.25);
+}
+
+.episode-item:hover,
+.episode-item:focus {
   background: #1e293b;
+  border-color: #38bdf8;
+}
+
+.ep-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ep-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.last-watched-pill {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #0284c7;
+  color: #fff;
+}
+
+.ep-time-pill {
+  font-size: 11px;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.ep-progress-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.ep-progress-fill {
+  height: 100%;
+  background: #38bdf8;
+}
+
+.series-resume-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 20px;
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 15px;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+
+.series-resume-btn:hover,
+.series-resume-btn:focus {
+  transform: scale(1.03);
+  box-shadow: 0 4px 18px rgba(37, 99, 235, 0.5);
+  outline: 2px solid #60a5fa;
 }
 
 .ep-num {
   font-weight: 700;
   color: var(--accent);
+  flex-shrink: 0;
 }
 
 .ep-title {
@@ -798,6 +1026,80 @@ input:focus,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Poster Card Watch Progress Bar */
+.card-progress-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 5;
+}
+
+.card-progress-fill {
+  height: 100%;
+  background: #38bdf8;
+  box-shadow: 0 0 6px #38bdf8;
+}
+
+/* Resume Notification Toast in Player */
+.resume-notification-toast {
+  position: absolute;
+  top: 80px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.95);
+  border: 1.5px solid #38bdf8;
+  padding: 12px 20px;
+  border-radius: 30px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8), 0 0 20px rgba(56, 189, 248, 0.3);
+  z-index: 9999;
+  animation: fadeInToast 0.25s ease-out;
+}
+
+@keyframes fadeInToast {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -12px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.resume-toast-info {
+  font-size: 15px;
+  color: #f8fafc;
+}
+
+.resume-toast-info strong {
+  color: #38bdf8;
+}
+
+.resume-toast-restart-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 18px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.resume-toast-restart-btn:hover,
+.resume-toast-restart-btn:focus {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #ffffff;
 }
 
 /* ================= VIDEO PLAYER ================= */
@@ -1285,4 +1587,438 @@ input:focus,
   flex-direction: column;
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+   Search Clear Button
+   ───────────────────────────────────────────────────────────────────────────── */
+.search-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #334155;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  color: #f1f5f9;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.search-clear-btn:hover {
+  background: #ef4444;
+  color: #fff;
+  border-color: #ef4444;
+}
+
+.search-clear-btn .clear-text-label {
+  white-space: nowrap;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Hover Metadata Tooltip (IMDb, Rotten Tomatoes, Plot, Genre)
+   ───────────────────────────────────────────────────────────────────────────── */
+.media-card {
+  position: relative;
+}
+
+.media-hover-tooltip {
+  position: absolute;
+  top: 0;
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  background: #090e1a;
+  border: 1.5px solid #38bdf8;
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.98), 0 0 24px rgba(56, 189, 248, 0.4);
+  z-index: 1000;
+  pointer-events: auto;
+  animation: fadeInTooltip 0.16s ease-out;
+}
+
+.media-hover-tooltip.align-center {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+}
+
+.media-hover-tooltip.align-left {
+  left: 0;
+  right: auto;
+  transform: none;
+}
+
+.media-hover-tooltip.align-right {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+@keyframes fadeInTooltip {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.media-hover-tooltip::after {
+  content: none;
+}
+
+.tooltip-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 16px;
+  color: #93c5fd;
+  padding: 10px 0;
+}
+
+.tooltip-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tooltip-title {
+  font-weight: 700;
+  font-size: 20px;
+  color: #f8fafc;
+  line-height: 1.3;
+}
+
+.tooltip-ratings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.rating-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.rating-badge.imdb-badge {
+  background: #f5c518;
+  color: #000;
+}
+
+.rating-badge.rt-badge {
+  background: #fa320a;
+  color: #fff;
+}
+
+.rated-tag, .runtime-tag {
+  background: rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 13px;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+
+.tooltip-genre {
+  font-size: 15px;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+
+.tooltip-plot {
+  font-size: 15px;
+  color: #f1f5f9;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 10px;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Online Subtitle Selector in Player
+   ───────────────────────────────────────────────────────────────────────────── */
+.track-menu-content.online-subs-menu-content {
+  width: 480px;
+  max-width: 90vw;
+  max-height: 520px;
+}
+
+.search-online-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid #38bdf8;
+  color: #38bdf8;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.search-online-sub-btn:hover {
+  background: #38bdf8;
+  color: #000;
+}
+
+.online-subs-panel {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+
+.online-sub-input {
+  flex: 1;
+  background: #020617;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: #fff;
+  outline: none;
+}
+
+.online-sub-input:focus {
+  border-color: #38bdf8;
+}
+
+.online-sub-search-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #0284c7;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.online-sub-search-action-btn:hover {
+  background: #0369a1;
+}
+
+.sub-episode-hint {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-bottom: 8px;
+}
+
+.lang-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.lang-pill {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  color: #94a3b8;
+  font-size: 11px;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+
+.lang-pill.active {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #fff;
+  font-weight: 600;
+}
+
+.online-subs-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+  color: #38bdf8;
+  font-size: 13px;
+}
+
+.online-subs-list {
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.online-sub-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: #e2e8f0;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s;
+}
+
+.online-sub-item-btn:hover {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: #38bdf8;
+}
+
+.sub-lang-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.sub-lang-tag.per {
+  background: #10b981;
+  color: #fff;
+}
+
+.sub-lang-tag.eng {
+  background: #3b82f6;
+  color: #fff;
+}
+
+.online-sub-filename {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub-download-action {
+  font-size: 11px;
+  font-weight: 600;
+  color: #38bdf8;
+  padding-left: 8px;
+  flex-shrink: 0;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Direct On-Screen Subtitle Rendering
+   ───────────────────────────────────────────────────────────────────────────── */
+.onscreen-subtitle-container {
+  position: absolute;
+  bottom: 80px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  pointer-events: none;
+  z-index: 200;
+  padding: 0 40px;
+}
+
+.onscreen-subtitle-box {
+  border-radius: 8px;
+  padding: 8px 18px;
+  max-width: 85%;
+  text-align: center;
+}
+
+/* Subtitle Style: Boxed (default) — dark translucent background */
+.onscreen-subtitle-box.sub-style-boxed {
+  background: rgba(0, 0, 0, 0.78);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.8);
+}
+
+/* Subtitle Style: Outline — no background, thick text stroke + shadow */
+.onscreen-subtitle-box.sub-style-outline {
+  background: transparent;
+  box-shadow: none;
+}
+
+.onscreen-subtitle-box.sub-style-outline .onscreen-subtitle-line {
+  -webkit-text-stroke: 1.5px #000;
+  paint-order: stroke fill;
+  text-shadow:
+    0 0 5px #000,
+    0 0 10px #000,
+    2px 2px 3px #000,
+    -2px -2px 3px #000,
+    2px -2px 3px #000,
+    -2px 2px 3px #000;
+}
+
+/* Subtitle Style: Drop Shadow — no background, cinematic bottom shadow */
+.onscreen-subtitle-box.sub-style-shadow {
+  background: transparent;
+  box-shadow: none;
+}
+
+.onscreen-subtitle-box.sub-style-shadow .onscreen-subtitle-line {
+  text-shadow:
+    0 3px 6px rgba(0, 0, 0, 0.95),
+    0 1px 3px rgba(0, 0, 0, 0.9),
+    0 0 12px rgba(0, 0, 0, 0.7);
+}
+
+.onscreen-subtitle-line {
+  color: #ffffff;
+  font-size: 26px;
+  line-height: 1.35;
+  font-weight: 600;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), 0 0 2px #000;
+  direction: auto; /* Handles RTL Persian or LTR English automatically */
+}
+
+/* Subtitle Font Size Selector Pills */
+.subtitle-font-size-selector {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.font-size-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  color: #cbd5e1;
+  padding: 5px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.font-size-pill:hover {
+  background: rgba(59, 130, 246, 0.2);
+  color: #e2e8f0;
+}
+
+.font-size-pill.active {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
 

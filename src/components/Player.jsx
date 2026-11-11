@@ -834,18 +834,37 @@ export default function Player({
           // ── 3. Handle embedded audio tracks ──
           const audioTracksFound = result.tracks?.filter(t => t.kind === 'audio') || [];
           if (audioTracksFound.length > 0) {
-            const embeddedAudio = audioTracksFound.map((t) => ({
-              id: `mkv-audio-${t.trackNumber}`,
-              name: t.name || `${(t.language || 'und').toUpperCase()} Audio (${(t.codecId || '').replace(/^A_/, '')})`,
-              lang: t.language || 'und',
-              trackNumber: t.trackNumber,
-              codecId: t.codecId,
-              kind: 'audio',
-            }));
+            const embeddedAudio = audioTracksFound.map((t) => {
+              const rawCodec = (t.codecId || '').replace(/^A_/, '');
+              const codecUpper = rawCodec ? rawCodec.toUpperCase() : '';
+              return {
+                id: `mkv-audio-${t.trackNumber}`,
+                name: t.name || `${(t.language || 'und').toUpperCase()} Audio${codecUpper ? ` (${codecUpper})` : ''}`,
+                lang: t.language || 'und',
+                trackNumber: t.trackNumber,
+                codec: rawCodec.toLowerCase(),
+                codecId: t.codecId,
+                kind: 'audio',
+              };
+            });
             console.log(`[Player] Found ${embeddedAudio.length} embedded audio tracks in MKV`);
             setAudioTracks(prev => {
-              const existingIds = new Set(prev.map(a => a.id));
-              return [...prev, ...embeddedAudio.filter(a => !existingIds.has(a.id))];
+              if (prev.length === 0) return embeddedAudio;
+              // If MKV only has 1 physical audio track, don't append a duplicate! Enrich the existing track:
+              if (embeddedAudio.length === 1 && prev.length === 1) {
+                const codec = embeddedAudio[0].codec || prev[0].codec || '';
+                const codecUpper = codec ? codec.toUpperCase() : '';
+                return [{
+                  ...prev[0],
+                  codecId: embeddedAudio[0].codecId,
+                  codec: codec || prev[0].codec,
+                  name: prev[0].name.toLowerCase().includes(codec)
+                    ? prev[0].name
+                    : `${prev[0].name}${codecUpper ? ` (${codecUpper})` : ''}`,
+                }];
+              }
+              // If MKV has multiple embedded audio tracks:
+              return embeddedAudio;
             });
           }
         }).catch((e) => {
@@ -930,54 +949,33 @@ export default function Player({
     if (hlsRef.current && hlsRef.current.audioTracks?.length > 0) {
       // HLS.js: set the audio track — triggers AUDIO_TRACK_SWITCHED event
       hlsRef.current.audioTrack = id;
-    } else if (videoRef.current?.audioTracks?.length > 0) {
-      // Native HTML5 fallback for browsers that support native multi-track audio
+    } else if (videoRef.current?.audioTracks && videoRef.current.audioTracks.length > 0) {
+      // Native HTML5 AudioTrackList (hardware multi-track audio switching on LG webOS Smart TVs)
       for (let i = 0; i < videoRef.current.audioTracks.length; i++) {
-        videoRef.current.audioTracks[i].enabled = (i === id);
+        videoRef.current.audioTracks[i].enabled = (i === id || videoRef.current.audioTracks[i].id === id);
       }
-    } else if (profile?.serverUrl) {
-      // Non-HLS fallback: swap the video source URL with audio language parameter
+    } else if (profile?.serverUrl && !/\.(mkv|mp4|avi)$/i.test(activeStreamUrl)) {
+      // Non-HLS live transcode fallback ONLY (static files are never transcoded via URL swap)
       const track = audioTracks.find(t => t.id === id) || mediaTracks?.audio?.find(t => t.id === id);
-      if (track) {
-        const activeStreamId =
-          currentChannel?.stream_id ||
-          mediaItem?.stream_id ||
-          mediaItem?.id ||
-          mediaItem?.episodeId ||
-          activeStreamUrl?.match(/\/(\d+)(\.[a-z0-9]+)?$/i)?.[1] ||
-          '';
-        const newUrl = resolveAudioTrackUrl(
-          track,
-          activeStreamUrl || '',
-          profile.serverUrl,
-          profile.username,
-          profile.password,
-          activeStreamId
-        );
-        if (newUrl && newUrl !== mediaRef.current?.getAttribute('data-current-src')) {
-          console.log(`[Player] Switching audio language to: ${track.lang} via URL swap`);
-          const video = videoRef.current;
-          const savedTime = video?.currentTime || 0;
-          if (video && !video.paused) {
-            video.pause();
-          }
-          if (savedTime > 0) {
-            const handleSeekAfterSwap = () => {
-              if (videoRef.current) {
-                videoRef.current.currentTime = savedTime;
-                videoRef.current.play().catch(() => {});
-              }
-            };
-            videoRef.current?.addEventListener('loadedmetadata', handleSeekAfterSwap, { once: true });
-          }
-          mediaRef.current?.setAttribute('src', newUrl);
-          mediaRef.current?.setAttribute('data-current-src', newUrl);
-          mediaRef.current?.load();
-          setSelectedAudioTrack(id);
-          setShowAudioMenu(false);
-          setIsPlaying(true);
-          return;
+      if (track?.src && /^https?:\/\//.test(track.src)) {
+        const video = videoRef.current;
+        const savedTime = video?.currentTime || 0;
+        if (video && !video.paused) video.pause();
+        if (savedTime > 0) {
+          videoRef.current?.addEventListener('loadedmetadata', () => {
+            if (videoRef.current) {
+              videoRef.current.currentTime = savedTime;
+              videoRef.current.play().catch(() => {});
+            }
+          }, { once: true });
         }
+        mediaRef.current?.setAttribute('src', track.src);
+        mediaRef.current?.setAttribute('data-current-src', track.src);
+        mediaRef.current?.load();
+        setSelectedAudioTrack(id);
+        setShowAudioMenu(false);
+        setIsPlaying(true);
+        return;
       }
     }
     setSelectedAudioTrack(id);
@@ -1149,6 +1147,29 @@ export default function Player({
     return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
+  const isTvEnvironment = /web0s|smarttv|lg/i.test(navigator.userAgent);
+  const isBrowserDolbySupported = Boolean(
+    document.createElement('video').canPlayType('video/mp4; codecs="ec-3"') ||
+    document.createElement('audio').canPlayType('audio/mp4; codecs="ec-3"')
+  );
+  const detectedAudioCodec = (
+    audioTracks.find(t => t.codec)?.codec ||
+    mediaTracks?.audio?.[0]?.codec ||
+    mediaItem?.audioCodec ||
+    ''
+  ).toLowerCase();
+  const hasDolbyTrack = detectedAudioCodec.includes('eac3') ||
+    detectedAudioCodec.includes('ec-3') ||
+    detectedAudioCodec.includes('ac3') ||
+    detectedAudioCodec.includes('dts');
+  const audioCodecLabel = (detectedAudioCodec.includes('eac3') || detectedAudioCodec.includes('ec-3'))
+    ? 'E-AC-3 (Dolby Digital Plus 5.1)'
+    : detectedAudioCodec.includes('ac3')
+    ? 'AC-3 (Dolby Digital)'
+    : detectedAudioCodec.includes('dts')
+    ? 'DTS'
+    : 'Surround';
+
   return (
     <div className="player-container">
       <video
@@ -1315,7 +1336,44 @@ export default function Player({
       {showAudioMenu && (
         <div className="track-select-modal" onClick={() => setShowAudioMenu(false)}>
           <div className="track-menu-content" onClick={(e) => e.stopPropagation()}>
-            <h3>Audio Tracks / Dubbing</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <h3 style={{ margin: 0 }}>Audio Tracks / Dubbing</h3>
+              <button
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                }}
+                onClick={() => setShowAudioMenu(false)}
+                title="Close"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {hasDolbyTrack && !isTvEnvironment && !isBrowserDolbySupported && (
+              <div style={{
+                background: 'rgba(245, 158, 11, 0.15)',
+                border: '1px solid #f59e0b',
+                borderRadius: '8px',
+                padding: '10px',
+                marginBottom: '14px',
+                fontSize: '12px',
+                color: '#fef3c7',
+                lineHeight: 1.4,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, marginBottom: '4px', color: '#fbbf24' }}>
+                  <VolumeX size={16} />
+                  <span>Desktop Browser Audio Notice</span>
+                </div>
+                This stream uses <strong>{audioCodecLabel}</strong> audio. Standard desktop browsers (Chrome/Edge) lack built-in Dolby decoders and play silently on PC. <strong>It will play with full audio on your LG webOS Smart TV.</strong>
+              </div>
+            )}
+
             {audioTracks.length === 0 ? (
               <div className="no-tracks-info">
                 <p>Default Audio Track (Active)</p>
@@ -1329,8 +1387,10 @@ export default function Player({
                     className={`track-item-btn ${selectedAudioTrack === t.id ? 'active' : ''}`}
                     onClick={() => selectAudio(t.id)}
                   >
-                    <span>{t.name}</span>
-                    {selectedAudioTrack === t.id && <Check size={16} />}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                      <span>{t.name}</span>
+                      {selectedAudioTrack === t.id && <Check size={16} />}
+                    </div>
                   </button>
                 ))}
               </div>

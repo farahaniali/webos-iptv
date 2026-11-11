@@ -179,11 +179,18 @@ export function normalizeMediaTracks(data) {
       list.forEach((a, idx) => {
         if (!a) return;
         const lang = (a.tags?.language || a.language || a.lang || '').toLowerCase().slice(0, 3);
-        const name = a.tags?.title || a.title || a.name || a.label || (lang ? `${lang.toUpperCase()} Audio` : `Audio Track ${idx + 1}`);
+        const codec = (a.codec_name || a.codec || '').toLowerCase();
+        const channels = a.channels ? `${a.channels}ch` : (a.channel_layout ? a.channel_layout.replace(/\(.*\)/, '') : '');
+        const codecLabel = codec === 'eac3' ? 'Dolby Digital Plus (EAC3)' : codec === 'ac3' ? 'Dolby Digital (AC3)' : codec ? codec.toUpperCase() : '';
+        const name = a.tags?.title || a.title || a.name || a.label || (
+          lang ? `${lang.toUpperCase()} Audio${codecLabel ? ` - ${codecLabel}${channels ? ` (${channels})` : ''}` : ''}` : `Audio Track ${idx + 1}`
+        );
         addAudio({
           id: `audio-${idx}`,
           name,
           lang: lang || 'und',
+          codec,
+          channels: a.channels,
           src: a.src || a.url || a.file || '',
           kind: 'audio',
         });

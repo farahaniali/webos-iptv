@@ -4,7 +4,7 @@ import {
   ArrowLeft, Play, Pause, Volume2, VolumeX, Maximize, AlertCircle, 
   MessageSquare, Music, RotateCcw, RotateCw, Check,
   ChevronUp, ChevronDown, List, Star, Loader2, Globe, Search,
-  SkipBack, SkipForward
+  SkipBack, SkipForward, X
 } from 'lucide-react';
 import { closeStreamSession, resolveAudioTrackUrl } from '../services/xtream';
 import { searchSubtitles, downloadAndConvertSubtitle, cleanMediaTitle } from '../services/subtitles';
@@ -92,8 +92,10 @@ export default function Player({
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [isSwitching, setIsSwitching] = useState(false);
   const switchTimerRef = useRef(null);
+  const [streamUrlOverride, setStreamUrlOverride] = useState(null);
+  const extensionFallbackAttemptedRef = useRef(false);
   const currentChannel = channelPlaylist.length > 0 ? channelPlaylist[currentIndex] : null;
-  const activeStreamUrl = currentChannel?.url || initialStreamUrl;
+  const activeStreamUrl = streamUrlOverride || currentChannel?.url || initialStreamUrl;
   const activeTitle = currentChannel?.title || initialTitle;
 
   // On-screen Quick Channel Banner notification
@@ -322,6 +324,8 @@ export default function Player({
   const changeChannelWithTeardown = (targetIdx) => {
     closeCurrentStream();
     setIsSwitching(true);
+    setStreamUrlOverride(null);
+    extensionFallbackAttemptedRef.current = false;
     triggerChannelBanner(channelPlaylist[targetIdx], targetIdx);
     resetControlsTimeout();
 
@@ -1155,7 +1159,27 @@ export default function Player({
         crossOrigin="anonymous"
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={handleLoadedMetadata}
-        onError={() => setError('Failed to play stream or media container.')}
+        onError={() => {
+          const video = videoRef.current;
+          console.warn('[Player] Video element error on URL:', activeStreamUrl, video?.error);
+
+          // Container extension fallback: If .mkv fails with 400 or media error, attempt .mp4 (or vice versa)
+          if (
+            activeStreamUrl &&
+            !extensionFallbackAttemptedRef.current &&
+            (activeStreamUrl.endsWith('.mkv') || activeStreamUrl.endsWith('.mp4'))
+          ) {
+            extensionFallbackAttemptedRef.current = true;
+            const fallbackUrl = activeStreamUrl.endsWith('.mkv')
+              ? activeStreamUrl.replace(/\.mkv$/, '.mp4')
+              : activeStreamUrl.replace(/\.mp4$/, '.mkv');
+            console.log(`[Player] Attempting fallback container format: ${fallbackUrl}`);
+            setStreamUrlOverride(fallbackUrl);
+            return;
+          }
+
+          setError('Failed to play stream or media file (Stream offline or server returned error).');
+        }}
         onEnded={() => {
           if (isSeries && hasNextEpisode) {
             nextEpisode();
@@ -1224,15 +1248,28 @@ export default function Player({
         <div className="player-error-overlay">
           <AlertCircle size={48} color="#ef4444" />
           <p className="error-text">{error}</p>
-          <div style={{ display: 'flex', gap: '12px' }}>
+          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
+            {isSeries && hasNextEpisode && (
+              <button 
+                className="back-btn" 
+                style={{ background: '#0284c7', borderColor: '#38bdf8' }}
+                onClick={() => {
+                  setError(null);
+                  nextEpisode();
+                }}
+              >
+                <SkipForward size={16} style={{ marginRight: 6 }} /> Skip to Next Episode
+              </button>
+            )}
             <button className="back-btn" onClick={() => {
               setIsRetrying(true);
               setError(null);
               if (hlsRef.current) hlsRef.current.startLoad();
+              else if (videoRef.current) videoRef.current.load();
             }}>
               Retry Connection
             </button>
-            <button className="back-btn" style={{ background: '#334155' }} onClick={onBack}>
+            <button className="back-btn" style={{ background: '#334155' }} onClick={() => { flushPlaybackProgress(); onBack(); }}>
               Return to Catalog
             </button>
           </div>
@@ -1305,129 +1342,184 @@ export default function Player({
       {showSubMenu && (
         <div className="track-select-modal" onClick={() => setShowSubMenu(false)}>
           <div className="track-menu-content online-subs-menu-content" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
               <h3 style={{ margin: 0 }}>Subtitles</h3>
-              {!isLive && (
-                <button
-                  className="search-online-sub-btn"
-                  onClick={() => {
-                    if (onlineSubs.length === 0) handleSearchOnlineSubtitles();
-                    setShowCustomSearch(!showCustomSearch);
-                  }}
-                >
-                  <Globe size={15} />
-                  <span>{onlineSubs.length > 0 ? 'Internet Subtitles' : 'Search Subtitles Online'}</span>
-                </button>
-              )}
+              <button
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                }}
+                onClick={() => setShowSubMenu(false)}
+                title="Close"
+              >
+                <X size={20} />
+              </button>
             </div>
 
-            {/* Online Subtitle Search Bar / Options */}
+            {/* 1. Stream & Embedded Subtitles (MKV & Ready Tracks) ON TOP */}
+            <div style={{ marginBottom: '14px' }}>
+              <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Available Stream Subtitles:</span>
+              <div className="tracks-list" style={{ marginTop: '8px' }}>
+                <button
+                  className={`track-item-btn ${selectedSubtitleTrack === -1 ? 'active' : ''}`}
+                  onClick={() => selectSubtitle(-1)}
+                >
+                  <span>Off</span>
+                  {selectedSubtitleTrack === -1 && <Check size={16} />}
+                </button>
+                {subtitleTracks.length === 0 ? (
+                  <p className="no-tracks" style={{ padding: '8px 0', fontSize: '13px', color: '#64748b' }}>
+                    No embedded subtitle tracks detected in this stream.
+                  </p>
+                ) : (
+                  subtitleTracks.map((t) => (
+                    <button
+                      key={t.id}
+                      className={`track-item-btn ${selectedSubtitleTrack === t.id ? 'active' : ''} ${t.unavailable ? 'track-unavailable' : ''}`}
+                      onClick={() => !t.unavailable && selectSubtitle(t.id)}
+                      title={t.unavailable ? 'This subtitle format cannot be extracted in-browser' : undefined}
+                      style={t.unavailable ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {t.isOnline && <Globe size={14} color="#38bdf8" />}
+                        <span>{t.cues?.length > 0 ? `${t.name} (Ready)` : t.name}</span>
+                      </div>
+                      {selectedSubtitleTrack === t.id && <Check size={16} />}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* 2. Online Subtitles Search (OpenSubtitles) */}
             {!isLive && (
-              <div className="online-subs-panel">
-                <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
-                  <input
-                    type="text"
-                    className="online-sub-input"
-                    placeholder="Search movie/series title on OpenSubtitles..."
-                    defaultValue={mediaItem?.title || cleanMediaTitle(activeTitle)}
-                    onChange={(e) => setSearchTitleInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleSearchOnlineSubtitles(e.target.value);
+              <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '12px', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Search Subtitles Online:</span>
+                  <button
+                    className="search-online-sub-btn"
+                    onClick={() => {
+                      if (onlineSubs.length === 0) handleSearchOnlineSubtitles();
+                      setShowCustomSearch(!showCustomSearch);
                     }}
-                  />
-                  <button
-                    className="online-sub-search-action-btn"
-                    onClick={() => handleSearchOnlineSubtitles()}
-                    disabled={searchingOnlineSubs}
                   >
-                    {searchingOnlineSubs ? <Loader2 size={16} className="spinner" /> : <Search size={16} />}
-                    <span>Search</span>
+                    <Globe size={15} />
+                    <span>{onlineSubs.length > 0 ? `Online (${onlineSubs.length})` : 'Search OpenSubtitles'}</span>
                   </button>
                 </div>
 
-                {mediaItem?.type === 'series' && (
-                  <div className="sub-episode-hint">
-                    Series: <strong>{mediaItem.title}</strong> (S{mediaItem.season || '1'}E{mediaItem.episode || '1'})
+                <div className="online-subs-panel">
+                  <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                    <input
+                      type="text"
+                      className="online-sub-input"
+                      placeholder="Search movie/series title on OpenSubtitles..."
+                      defaultValue={mediaItem?.title || cleanMediaTitle(activeTitle)}
+                      onChange={(e) => setSearchTitleInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleSearchOnlineSubtitles(e.target.value);
+                      }}
+                    />
+                    <button
+                      className="online-sub-search-action-btn"
+                      onClick={() => handleSearchOnlineSubtitles()}
+                      disabled={searchingOnlineSubs}
+                    >
+                      {searchingOnlineSubs ? <Loader2 size={16} className="spinner" /> : <Search size={16} />}
+                      <span>Search</span>
+                    </button>
                   </div>
-                )}
 
-                {/* Language filter pills */}
-                <div className="lang-filter-pills">
-                  <span style={{ fontSize: '12px', color: '#94a3b8' }}>Language:</span>
-                  <button
-                    className={`lang-pill ${selectedLanguageFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => handleLanguageFilterChange('all')}
-                  >
-                    All ({onlineSubs.length})
-                  </button>
-                  <button
-                    className={`lang-pill ${selectedLanguageFilter === 'per' ? 'active' : ''}`}
-                    onClick={() => handleLanguageFilterChange('per')}
-                  >
-                    🇮🇷 Persian ({onlineSubs.filter((s) => s.langCode === 'per').length})
-                  </button>
-                  <button
-                    className={`lang-pill ${selectedLanguageFilter === 'eng' ? 'active' : ''}`}
-                    onClick={() => handleLanguageFilterChange('eng')}
-                  >
-                    🇬🇧 English ({onlineSubs.filter((s) => s.langCode === 'eng').length})
-                  </button>
-                  {Array.from(new Set(onlineSubs.map((s) => s.langCode)))
-                    .filter((c) => c !== 'per' && c !== 'eng')
-                    .map((code) => (
-                      <button
-                        key={code}
-                        className={`lang-pill ${selectedLanguageFilter === code ? 'active' : ''}`}
-                        onClick={() => handleLanguageFilterChange(code)}
-                      >
-                        {code === 'ara' ? '🇦🇪 Arabic' : code === 'spa' ? '🇪🇸 Spanish' : code === 'por' ? '🇵🇹 Portuguese' : code === 'fre' ? '🇫🇷 French' : code === 'ger' ? '🇩🇪 German' : code.toUpperCase()} ({onlineSubs.filter((s) => s.langCode === code).length})
-                      </button>
-                    ))}
-                </div>
-
-                {/* Online Subtitles Results List */}
-                {searchingOnlineSubs && (
-                  <div className="online-subs-loading">
-                    <Loader2 size={24} className="spinner" />
-                    <span>Searching OpenSubtitles.org...</span>
-                  </div>
-                )}
-
-                {onlineSubs.length > 0 && !searchingOnlineSubs && (
-                  <div className="online-subs-list">
-                    <div style={{ fontSize: '12px', color: '#38bdf8', fontWeight: 600, padding: '4px 0' }}>
-                      Available Online Subtitles (click to download & sync):
+                  {mediaItem?.type === 'series' && (
+                    <div className="sub-episode-hint">
+                      Series: <strong>{mediaItem.title}</strong> (S{mediaItem.season || '1'}E{mediaItem.episode || '1'})
                     </div>
-                    {onlineSubs
-                      .filter((s) => selectedLanguageFilter === 'all' || s.langCode === selectedLanguageFilter)
-                      .slice(0, 15)
-                      .map((sub) => (
+                  )}
+
+                  {/* Language filter pills */}
+                  <div className="lang-filter-pills">
+                    <span style={{ fontSize: '12px', color: '#94a3b8' }}>Language:</span>
+                    <button
+                      className={`lang-pill ${selectedLanguageFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => handleLanguageFilterChange('all')}
+                    >
+                      All ({onlineSubs.length})
+                    </button>
+                    <button
+                      className={`lang-pill ${selectedLanguageFilter === 'per' ? 'active' : ''}`}
+                      onClick={() => handleLanguageFilterChange('per')}
+                    >
+                      🇮🇷 Persian ({onlineSubs.filter((s) => s.langCode === 'per').length})
+                    </button>
+                    <button
+                      className={`lang-pill ${selectedLanguageFilter === 'eng' ? 'active' : ''}`}
+                      onClick={() => handleLanguageFilterChange('eng')}
+                    >
+                      🇬🇧 English ({onlineSubs.filter((s) => s.langCode === 'eng').length})
+                    </button>
+                    {Array.from(new Set(onlineSubs.map((s) => s.langCode)))
+                      .filter((c) => c !== 'per' && c !== 'eng')
+                      .map((code) => (
                         <button
-                          key={sub.id}
-                          className="online-sub-item-btn"
-                          disabled={downloadingSubId === sub.id}
-                          onClick={() => handleSelectOnlineSubtitle(sub)}
+                          key={code}
+                          className={`lang-pill ${selectedLanguageFilter === code ? 'active' : ''}`}
+                          onClick={() => handleLanguageFilterChange(code)}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                            <span className={`sub-lang-tag ${sub.langCode}`}>
-                              {sub.langCode === 'per' ? 'FA' : 'EN'}
-                            </span>
-                            <span className="online-sub-filename" title={sub.fileName}>
-                              {sub.fileName}
-                            </span>
-                          </div>
-                          {downloadingSubId === sub.id ? (
-                            <Loader2 size={16} className="spinner" />
-                          ) : (
-                            <span className="sub-download-action">Load</span>
-                          )}
+                          {code === 'ara' ? '🇦🇪 Arabic' : code === 'spa' ? '🇪🇸 Spanish' : code === 'por' ? '🇵🇹 Portuguese' : code === 'fre' ? '🇫🇷 French' : code === 'ger' ? '🇩🇪 German' : code.toUpperCase()} ({onlineSubs.filter((s) => s.langCode === code).length})
                         </button>
                       ))}
                   </div>
-                )}
+
+                  {/* Online Subtitles Results List */}
+                  {searchingOnlineSubs && (
+                    <div className="online-subs-loading">
+                      <Loader2 size={24} className="spinner" />
+                      <span>Searching OpenSubtitles.org...</span>
+                    </div>
+                  )}
+
+                  {onlineSubs.length > 0 && !searchingOnlineSubs && (
+                    <div className="online-subs-list">
+                      <div style={{ fontSize: '12px', color: '#38bdf8', fontWeight: 600, padding: '4px 0' }}>
+                        Available Online Subtitles (click to download & sync):
+                      </div>
+                      {onlineSubs
+                        .filter((s) => selectedLanguageFilter === 'all' || s.langCode === selectedLanguageFilter)
+                        .slice(0, 15)
+                        .map((sub) => (
+                          <button
+                            key={sub.id}
+                            className="online-sub-item-btn"
+                            disabled={downloadingSubId === sub.id}
+                            onClick={() => handleSelectOnlineSubtitle(sub)}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                              <span className={`sub-lang-tag ${sub.langCode}`}>
+                                {sub.langCode === 'per' ? 'FA' : 'EN'}
+                              </span>
+                              <span className="online-sub-filename" title={sub.fileName}>
+                                {sub.fileName}
+                              </span>
+                            </div>
+                            {downloadingSubId === sub.id ? (
+                              <Loader2 size={16} className="spinner" />
+                            ) : (
+                              <span className="sub-download-action">Load</span>
+                            )}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
+            {/* 3. Subtitle Appearance Config (Font Size, Font, Style) AT THE BOTTOM */}
             <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '10px', marginTop: '10px' }}>
               <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Subtitle Font Size:</span>
               <div className="subtitle-font-size-selector">
@@ -1472,38 +1564,6 @@ export default function Player({
                   </button>
                 ))}
               </div>
-            </div>
-
-            <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '10px', marginTop: '10px' }}>
-              <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>Active & Stream Tracks:</span>
-            </div>
-
-            <div className="tracks-list" style={{ marginTop: '8px' }}>
-              <button
-                className={`track-item-btn ${selectedSubtitleTrack === -1 ? 'active' : ''}`}
-                onClick={() => selectSubtitle(-1)}
-              >
-                <span>Off</span>
-                {selectedSubtitleTrack === -1 && <Check size={16} />}
-              </button>
-              {subtitleTracks.length === 0 ? (
-                <p className="no-tracks" style={{ padding: '8px 0', fontSize: '13px' }}>
-                  No extra embedded subtitle tracks in this stream.
-                </p>
-              ) : (
-                subtitleTracks.map((t) => (
-                  <button
-                    key={t.id}
-                    className={`track-item-btn ${selectedSubtitleTrack === t.id ? 'active' : ''} ${t.unavailable ? 'track-unavailable' : ''}`}
-                    onClick={() => !t.unavailable && selectSubtitle(t.id)}
-                    title={t.unavailable ? 'This subtitle format cannot be extracted in-browser' : undefined}
-                    style={t.unavailable ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-                  >
-                    <span>{t.cues?.length > 0 ? `${t.name} (Ready)` : t.name}</span>
-                    {selectedSubtitleTrack === t.id && <Check size={16} />}
-                  </button>
-                ))
-              )}
             </div>
           </div>
         </div>

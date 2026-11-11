@@ -376,7 +376,8 @@ export default function Dashboard({
   profile, 
   userInfo, 
   onOpenProfiles, 
-  onPlayStream 
+  onPlayStream,
+  isActive = true,
 }) {
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'live' | 'vod' | 'series' | 'fav_live' | 'fav_vod' | 'fav_series'
   const [categories, setCategories] = useState([]);
@@ -774,6 +775,7 @@ export default function Dashboard({
 
   // webOS remotes send directional keys; move focus to the nearest visible control/card.
   useEffect(() => {
+    if (!isActive) return;
     const handleDirectionalKeys = (event) => {
       if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       const current = document.activeElement;
@@ -832,7 +834,34 @@ export default function Dashboard({
     };
     window.addEventListener('keydown', handleDirectionalKeys);
     return () => window.removeEventListener('keydown', handleDirectionalKeys);
-  }, []);
+  }, [isActive, activeTab]);
+
+  // webOS Back button / Escape handling for series detail overlay in Dashboard
+  useEffect(() => {
+    if (!isActive) return;
+    const handleBackKey = (event) => {
+      const isBackKey = event.keyCode === 461 || event.key === 'Escape' || (
+        (event.keyCode === 8 || event.key === 'Backspace') &&
+        !['INPUT', 'TEXTAREA'].includes(event.target.tagName)
+      );
+      if (!isBackKey) return;
+
+      if (selectedSeries) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSelectedSeries(null);
+      }
+    };
+    window.addEventListener('keydown', handleBackKey);
+    return () => window.removeEventListener('keydown', handleBackKey);
+  }, [isActive, selectedSeries]);
+
+  // Refresh history items when returning to the dashboard from the player
+  useEffect(() => {
+    if (isActive && activeTab.startsWith('hist_')) {
+      loadHistoryTab(activeTab);
+    }
+  }, [isActive, activeTab, loadHistoryTab]);
 
   // Give the LG remote a deterministic starting point when the dashboard opens.
   useEffect(() => {

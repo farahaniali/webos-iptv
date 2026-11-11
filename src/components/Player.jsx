@@ -3,7 +3,8 @@ import Hls from 'hls.js';
 import { 
   ArrowLeft, Play, Pause, Volume2, VolumeX, Maximize, AlertCircle, 
   MessageSquare, Music, RotateCcw, RotateCw, Check,
-  ChevronUp, ChevronDown, List, Star, Loader2, Globe, Search
+  ChevronUp, ChevronDown, List, Star, Loader2, Globe, Search,
+  SkipBack, SkipForward
 } from 'lucide-react';
 import { closeStreamSession, resolveAudioTrackUrl } from '../services/xtream';
 import { searchSubtitles, downloadAndConvertSubtitle, cleanMediaTitle } from '../services/subtitles';
@@ -345,6 +346,28 @@ export default function Player({
     changeChannelWithTeardown(prevIdx);
   };
 
+  // Series Episode Navigation
+  const isSeries = Boolean(
+    !isLive && (
+      mediaItem?.type === 'series' ||
+      mediaItem?.season !== undefined ||
+      currentChannel?.isEpisode ||
+      currentChannel?.seriesId
+    )
+  );
+  const hasPrevEpisode = isSeries && channelPlaylist.length > 1 && currentIndex > 0;
+  const hasNextEpisode = isSeries && channelPlaylist.length > 1 && currentIndex < channelPlaylist.length - 1;
+
+  const nextEpisode = () => {
+    if (!hasNextEpisode) return;
+    changeChannelWithTeardown(currentIndex + 1);
+  };
+
+  const prevEpisode = () => {
+    if (!hasPrevEpisode) return;
+    changeChannelWithTeardown(currentIndex - 1);
+  };
+
   const selectChannelFromDrawer = (index) => {
     setShowChannelDrawer(false);
     changeChannelWithTeardown(index);
@@ -507,12 +530,34 @@ export default function Player({
         if (isLive) {
           e.preventDefault();
           nextChannel();
+        } else if (isSeries && hasNextEpisode) {
+          e.preventDefault();
+          nextEpisode();
         }
         break;
       case 34: // Channel Down / Page Down (remote CH- button)
         if (isLive) {
           e.preventDefault();
           prevChannel();
+        } else if (isSeries && hasPrevEpisode) {
+          e.preventDefault();
+          prevEpisode();
+        }
+        break;
+      case 425: // Remote Next Track (⏭)
+      case 176: // Browser MediaNextTrack
+      case 78:  // 'N' / 'n' key
+        if (isSeries && hasNextEpisode) {
+          e.preventDefault();
+          nextEpisode();
+        }
+        break;
+      case 424: // Remote Prev Track (⏮)
+      case 177: // Browser MediaPreviousTrack
+      case 80:  // 'P' / 'p' key
+        if (isSeries && hasPrevEpisode) {
+          e.preventDefault();
+          prevEpisode();
         }
         break;
       case 37: // Left arrow
@@ -1111,6 +1156,13 @@ export default function Player({
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={handleLoadedMetadata}
         onError={() => setError('Failed to play stream or media container.')}
+        onEnded={() => {
+          if (isSeries && hasNextEpisode) {
+            nextEpisode();
+          } else {
+            flushPlaybackProgress();
+          }
+        }}
       >
         {[...externalSubtitleTracks, ...downloadedOnlineTracks].map((track) => (
           <track
@@ -1528,12 +1580,34 @@ export default function Player({
 
               {!isLive && (
                 <>
+                  {isSeries && channelPlaylist.length > 1 && (
+                    <button
+                      className="control-btn"
+                      onClick={prevEpisode}
+                      disabled={!hasPrevEpisode}
+                      title="Previous Episode (P / Prev key)"
+                      style={!hasPrevEpisode ? { opacity: 0.35, cursor: 'not-allowed' } : undefined}
+                    >
+                      <SkipBack size={24} />
+                    </button>
+                  )}
                   <button className="control-btn" onClick={() => seekRelative(-10)} title="Rewind 10s">
                     <RotateCcw size={22} />
                   </button>
                   <button className="control-btn" onClick={() => seekRelative(10)} title="Forward 10s">
                     <RotateCw size={22} />
                   </button>
+                  {isSeries && channelPlaylist.length > 1 && (
+                    <button
+                      className="control-btn"
+                      onClick={nextEpisode}
+                      disabled={!hasNextEpisode}
+                      title="Next Episode (N / Next key)"
+                      style={!hasNextEpisode ? { opacity: 0.35, cursor: 'not-allowed' } : undefined}
+                    >
+                      <SkipForward size={24} />
+                    </button>
+                  )}
                 </>
               )}
 
@@ -1567,6 +1641,8 @@ export default function Player({
             <div className="tv-hint">
               {isLive ? (
                 <span>Remote: <strong>▲ / ▼</strong> Change Channel | <strong>OK</strong> Play/Pause | <strong>Back</strong> Exit</span>
+              ) : isSeries && channelPlaylist.length > 1 ? (
+                <span>Remote: <strong>CH+ / CH- (or ⏭ / ⏮)</strong> Next/Prev Episode | <strong>◄ / ►</strong> Seek | <strong>OK</strong> Play/Pause</span>
               ) : (
                 <span>Remote: <strong>◄ / ►</strong> Seek | <strong>OK</strong> Play/Pause | <strong>Back</strong> Exit</span>
               )}

@@ -13,6 +13,35 @@ import config from '../config';
 const EMPTY_TRACKS = [];
 const EMPTY_MEDIA_TRACKS = { audio: EMPTY_TRACKS, subtitles: EMPTY_TRACKS };
 
+// Subtitle settings persistence across all movies and series
+const SUBTITLE_CONFIG_STORAGE_KEY = 'iptv_subtitle_config';
+
+const DEFAULT_SUBTITLE_CONFIG = {
+  fontSize: 26,
+  font: 'default',
+  style: 'boxed',
+  languageFilter: 'all',
+};
+
+function getSavedSubtitleConfig() {
+  try {
+    const raw = localStorage.getItem(SUBTITLE_CONFIG_STORAGE_KEY);
+    return raw ? { ...DEFAULT_SUBTITLE_CONFIG, ...JSON.parse(raw) } : DEFAULT_SUBTITLE_CONFIG;
+  } catch (e) {
+    return DEFAULT_SUBTITLE_CONFIG;
+  }
+}
+
+function saveSubtitleConfig(updates) {
+  try {
+    const current = getSavedSubtitleConfig();
+    const next = { ...current, ...updates };
+    localStorage.setItem(SUBTITLE_CONFIG_STORAGE_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.warn('Failed to save subtitle config:', e);
+  }
+}
+
 export default function Player({ 
   streamUrl: initialStreamUrl, 
   title: initialTitle, 
@@ -68,11 +97,14 @@ export default function Player({
   const [showAudioMenu, setShowAudioMenu] = useState(false);
   const [showSubMenu, setShowSubMenu] = useState(false);
 
+  // Load persisted subtitle configuration (font size, font family, style, language filter)
+  const initialSubConfig = useRef(getSavedSubtitleConfig()).current;
+
   // Online Subtitles State (Persian & English from OpenSubtitles)
   const [onlineSubs, setOnlineSubs] = useState([]);
   const [searchingOnlineSubs, setSearchingOnlineSubs] = useState(false);
   const [downloadingSubId, setDownloadingSubId] = useState(null);
-  const [selectedLanguageFilter, setSelectedLanguageFilter] = useState('all'); // 'all' | 'per' | 'eng'
+  const [selectedLanguageFilter, setSelectedLanguageFilter] = useState(initialSubConfig.languageFilter || 'all');
   const [searchTitleInput, setSearchTitleInput] = useState('');
   const [showCustomSearch, setShowCustomSearch] = useState(false);
   const [downloadedOnlineTracks, setDownloadedOnlineTracks] = useState([]);
@@ -111,11 +143,11 @@ export default function Player({
   const [currentSubtitleText, setCurrentSubtitleText] = useState('');
 
   // Subtitle font size state (px). Persisted in a ref for instant access in event handlers.
-  const [subtitleFontSize, setSubtitleFontSize] = useState(26);
+  const [subtitleFontSize, setSubtitleFontSize] = useState(initialSubConfig.fontSize || 26);
   const SUBTITLE_FONT_SIZES = [18, 22, 26, 32, 38, 46];
 
   // Subtitle font family
-  const [subtitleFont, setSubtitleFont] = useState('default');
+  const [subtitleFont, setSubtitleFont] = useState(initialSubConfig.font || 'default');
   const SUBTITLE_FONTS = [
     { id: 'default', label: 'Default', family: 'system-ui, sans-serif' },
     { id: 'vazirmatn', label: 'Vazirmatn (فارسی)', family: "'Vazirmatn', sans-serif" },
@@ -124,12 +156,32 @@ export default function Player({
   ];
 
   // Subtitle display style
-  const [subtitleStyle, setSubtitleStyle] = useState('boxed');
+  const [subtitleStyle, setSubtitleStyle] = useState(initialSubConfig.style || 'boxed');
   const SUBTITLE_STYLES = [
     { id: 'boxed', label: 'Boxed' },
     { id: 'outline', label: 'Outline' },
     { id: 'shadow', label: 'Drop Shadow' },
   ];
+
+  const handleSubtitleFontSizeChange = (size) => {
+    setSubtitleFontSize(size);
+    saveSubtitleConfig({ fontSize: size });
+  };
+
+  const handleSubtitleFontChange = (fId) => {
+    setSubtitleFont(fId);
+    saveSubtitleConfig({ font: fId });
+  };
+
+  const handleSubtitleStyleChange = (sId) => {
+    setSubtitleStyle(sId);
+    saveSubtitleConfig({ style: sId });
+  };
+
+  const handleLanguageFilterChange = (lang) => {
+    setSelectedLanguageFilter(lang);
+    saveSubtitleConfig({ languageFilter: lang });
+  };
 
   const externalSubtitleTracks = mediaTracks?.subtitles ?? EMPTY_TRACKS;
   const resolveTrackUrl = (src) => {
@@ -908,7 +960,7 @@ export default function Player({
           <div className={`onscreen-subtitle-box sub-style-${subtitleStyle}`}
                style={{ fontFamily: SUBTITLE_FONTS.find(f => f.id === subtitleFont)?.family || 'system-ui' }}>
             {currentSubtitleText.split('\n').map((line, i) => (
-              <div key={i} className="onscreen-subtitle-line" style={{ fontSize: `${subtitleFontSize}px` }}>{line}</div>
+              <div key={i} className="onscreen-subtitle-line" style={{ fontSize: `calc(${subtitleFontSize}px * var(--screen-scale, 1))` }}>{line}</div>
             ))}
           </div>
         </div>
@@ -1083,19 +1135,19 @@ export default function Player({
                   <span style={{ fontSize: '12px', color: '#94a3b8' }}>Language:</span>
                   <button
                     className={`lang-pill ${selectedLanguageFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => setSelectedLanguageFilter('all')}
+                    onClick={() => handleLanguageFilterChange('all')}
                   >
                     All ({onlineSubs.length})
                   </button>
                   <button
                     className={`lang-pill ${selectedLanguageFilter === 'per' ? 'active' : ''}`}
-                    onClick={() => setSelectedLanguageFilter('per')}
+                    onClick={() => handleLanguageFilterChange('per')}
                   >
                     🇮🇷 Persian ({onlineSubs.filter((s) => s.langCode === 'per').length})
                   </button>
                   <button
                     className={`lang-pill ${selectedLanguageFilter === 'eng' ? 'active' : ''}`}
-                    onClick={() => setSelectedLanguageFilter('eng')}
+                    onClick={() => handleLanguageFilterChange('eng')}
                   >
                     🇬🇧 English ({onlineSubs.filter((s) => s.langCode === 'eng').length})
                   </button>
@@ -1151,7 +1203,7 @@ export default function Player({
                   <button
                     key={size}
                     className={`font-size-pill ${subtitleFontSize === size ? 'active' : ''}`}
-                    onClick={() => setSubtitleFontSize(size)}
+                    onClick={() => handleSubtitleFontSizeChange(size)}
                   >
                     {size === 18 ? 'XS' : size === 22 ? 'S' : size === 26 ? 'M' : size === 32 ? 'L' : size === 38 ? 'XL' : 'XXL'}
                   </button>
@@ -1166,7 +1218,7 @@ export default function Player({
                   <button
                     key={f.id}
                     className={`font-size-pill ${subtitleFont === f.id ? 'active' : ''}`}
-                    onClick={() => setSubtitleFont(f.id)}
+                    onClick={() => handleSubtitleFontChange(f.id)}
                     style={{ fontFamily: f.family }}
                   >
                     {f.label}
@@ -1182,7 +1234,7 @@ export default function Player({
                   <button
                     key={s.id}
                     className={`font-size-pill ${subtitleStyle === s.id ? 'active' : ''}`}
-                    onClick={() => setSubtitleStyle(s.id)}
+                    onClick={() => handleSubtitleStyleChange(s.id)}
                   >
                     {s.label}
                   </button>

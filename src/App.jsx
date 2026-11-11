@@ -71,7 +71,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleBackKey, true);
   }, [activeStream, showProfilesModal]);
 
-  // Apply UI Font & Size styles dynamically to document root
+  // Apply UI Font & Size styles dynamically to document root and detect FHD / 4K resolution
   useEffect(() => {
     try {
       localStorage.setItem(UI_CONFIG_STORAGE_KEY, JSON.stringify(uiConfig));
@@ -79,33 +79,63 @@ export default function App() {
       console.warn(e);
     }
 
-    const root = document.documentElement;
+    const syncResolutionAndConfig = () => {
+      const is4K = window.innerWidth >= 2500 || window.innerHeight >= 1400;
+      const root = document.documentElement;
 
-    // 1. Font Size / Zoom scale
-    const fontScales = {
-      compact: '16px',
-      standard: '19px',
-      large: '22px',
-      xlarge: '26px',
-    };
-    root.style.setProperty('--app-font-base', fontScales[uiConfig.fontSize] || '19px');
+      root.setAttribute('data-screen', is4K ? '4k' : 'fhd');
+      root.classList.toggle('screen-4k', is4K);
+      root.style.setProperty('--screen-scale', is4K ? '2' : '1');
 
-    // 2. Card Size
-    const cardMins = {
-      small: '140px',
-      medium: '175px',
-      large: '220px',
-    };
-    root.style.setProperty('--app-card-min-width', cardMins[uiConfig.cardSize] || '175px');
+      // 1. Font Scale Multipliers (applies across ALL text elements in the app)
+      // Current XL is now Medium / Normal (1.0 baseline).
+      // Large steps: Small = 0.80x (-20%), Medium = 1.0x (baseline), Large = 1.30x (+30%), XL = 1.65x (+65%)
+      const fontScaleMultipliers = {
+        compact: '0.80',
+        standard: '1.0',
+        large: '1.30',
+        xlarge: '1.65',
+      };
+      root.style.setProperty('--font-scale', fontScaleMultipliers[uiConfig.fontSize] || '1.0');
 
-    // 3. Font Family
-    const fontFamilies = {
-      system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-      roboto: '"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-      rounded: 'ui-rounded, "Nunito", "Quicksand", sans-serif',
-      mono: 'ui-monospace, "SF Mono", Consolas, monospace',
+      const fontScales = is4K ? {
+        compact: '36px',
+        standard: '46px',
+        large: '60px',
+        xlarge: '76px',
+      } : {
+        compact: '17px',
+        standard: '22px',
+        large: '28px',
+        xlarge: '36px',
+      };
+      root.style.setProperty('--app-font-base', fontScales[uiConfig.fontSize] || (is4K ? '46px' : '22px'));
+
+      // 2. Card Size (scaled proportionally for FHD vs 4K)
+      const cardMins = is4K ? {
+        small: '260px',
+        medium: '340px',
+        large: '420px',
+      } : {
+        small: '140px',
+        medium: '175px',
+        large: '220px',
+      };
+      root.style.setProperty('--app-card-min-width', cardMins[uiConfig.cardSize] || (is4K ? '340px' : '175px'));
+
+      // 3. Font Family
+      const fontFamilies = {
+        system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        roboto: '"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+        rounded: 'ui-rounded, "Nunito", "Quicksand", sans-serif',
+        mono: 'ui-monospace, "SF Mono", Consolas, monospace',
+      };
+      root.style.setProperty('--app-font-family', fontFamilies[uiConfig.fontFamily] || fontFamilies.system);
     };
-    root.style.setProperty('--app-font-family', fontFamilies[uiConfig.fontFamily] || fontFamilies.system);
+
+    syncResolutionAndConfig();
+    window.addEventListener('resize', syncResolutionAndConfig);
+    return () => window.removeEventListener('resize', syncResolutionAndConfig);
   }, [uiConfig]);
 
   // Initialize profiles on launch

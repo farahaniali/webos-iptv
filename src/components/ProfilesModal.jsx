@@ -230,10 +230,10 @@ export default function ProfilesModal({
               <label className="config-label">Text & Interface Size</label>
               <div className="preset-button-group">
                 {[
-                  { id: 'compact', label: 'Compact (Small)', scale: '0.88' },
-                  { id: 'standard', label: 'Standard (Medium)', scale: '1' },
-                  { id: 'large', label: 'Large (TV Standard)', scale: '1.15' },
-                  { id: 'xlarge', label: 'Extra Large (Distance TV)', scale: '1.3' }
+                  { id: 'compact', label: 'Small', scale: '0.80' },
+                  { id: 'standard', label: 'Medium (Normal)', scale: '1.0' },
+                  { id: 'large', label: 'Large (+30%)', scale: '1.30' },
+                  { id: 'xlarge', label: 'Extra Large (+65%)', scale: '1.65' }
                 ].map((item) => (
                   <button
                     key={item.id}
@@ -334,11 +334,11 @@ export default function ProfilesModal({
 
             {/* Live Preview Box */}
             <div className="config-preview-box">
-              <span style={{ fontSize: '12px', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+              <span style={{ fontSize: '0.75em', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                 Live Preview
               </span>
-              <h4 style={{ margin: '6px 0', fontSize: '18px' }}>BBC One HD • Live TV Channel</h4>
-              <p style={{ margin: 0, fontSize: '14px', color: '#94a3b8' }}>
+              <h4 style={{ margin: '6px 0', fontSize: '1.1em' }}>BBC One HD • Live TV Channel</h4>
+              <p style={{ margin: 0, fontSize: '0.85em', color: '#94a3b8' }}>
                 1920x1080 60FPS • English [Stereo / 5.1 Surround]
               </p>
             </div>

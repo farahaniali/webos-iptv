@@ -1,6 +1,6 @@
 {
   "id": "com.iptv.webosapp",
-  "version": "1.6.0",
+  "version": "1.6.2",
   "vendor": "IPTV Streamer",
   "type": "web",
   "main": "index.html",
@@ -9,7 +9,7 @@
   "largeIcon": "largeIcon.png",
   "iconColor": "#0f172a",
   "bgColor": "#0f172a",
-  "resolution": "1920x1080",
+  "resolution": "auto",
   "disableBackHistoryAPI": true,
   "requiredPermissions": [
     "network"

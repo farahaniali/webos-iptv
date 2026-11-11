@@ -89,7 +89,8 @@ const MediaCard = React.memo(function MediaCard({ item, index, isFav, activeTab,
       const leftBoundary = containerRect ? containerRect.left : 0;
       const rightBoundary = containerRect ? containerRect.right : window.innerWidth;
 
-      const tooltipWidth = 400;
+      const is4K = window.innerWidth >= 2500 || window.innerHeight >= 1400;
+      const tooltipWidth = is4K ? 650 : 400;
       const extraHalf = (tooltipWidth - rect.width) / 2;
       const padding = 16;
 
@@ -970,7 +971,6 @@ export default function Dashboard({
             data-nav-id="fav-live"
             className={`nav-tab-btn favorites-tab-btn ${activeTab === 'fav_live' ? 'active' : ''}`}
             onClick={() => setActiveTab('fav_live')}
-            style={{ paddingLeft: '32px', fontSize: '14px' }}
           >
             <Star size={18} fill={activeTab === 'fav_live' ? '#f59e0b' : 'none'} color="#f59e0b" />
             <span>Favourites ({favLive.length})</span>
@@ -980,7 +980,6 @@ export default function Dashboard({
             data-nav-id="hist-live"
             className={`nav-tab-btn favorites-tab-btn ${activeTab === 'hist_live' ? 'active' : ''}`}
             onClick={() => setActiveTab('hist_live')}
-            style={{ paddingLeft: '32px', fontSize: '14px' }}
           >
             <Clock size={17} color="#38bdf8" />
             <span>Last Played ({histLive.length})</span>
@@ -998,7 +997,6 @@ export default function Dashboard({
             data-nav-id="fav-vod"
             className={`nav-tab-btn favorites-tab-btn ${activeTab === 'fav_vod' ? 'active' : ''}`}
             onClick={() => setActiveTab('fav_vod')}
-            style={{ paddingLeft: '32px', fontSize: '14px' }}
           >
             <Star size={18} fill={activeTab === 'fav_vod' ? '#f59e0b' : 'none'} color="#f59e0b" />
             <span>Favourites ({favVod.length})</span>
@@ -1008,7 +1006,6 @@ export default function Dashboard({
             data-nav-id="hist-vod"
             className={`nav-tab-btn favorites-tab-btn ${activeTab === 'hist_vod' ? 'active' : ''}`}
             onClick={() => setActiveTab('hist_vod')}
-            style={{ paddingLeft: '32px', fontSize: '14px' }}
           >
             <Clock size={17} color="#38bdf8" />
             <span>Last Played ({histVod.length})</span>
@@ -1026,7 +1023,6 @@ export default function Dashboard({
             data-nav-id="fav-series"
             className={`nav-tab-btn favorites-tab-btn ${activeTab === 'fav_series' ? 'active' : ''}`}
             onClick={() => setActiveTab('fav_series')}
-            style={{ paddingLeft: '32px', fontSize: '14px' }}
           >
             <Star size={18} fill={activeTab === 'fav_series' ? '#f59e0b' : 'none'} color="#f59e0b" />
             <span>Favourites ({favSeries.length})</span>
@@ -1036,7 +1032,6 @@ export default function Dashboard({
             data-nav-id="hist-series"
             className={`nav-tab-btn favorites-tab-btn ${activeTab === 'hist_series' ? 'active' : ''}`}
             onClick={() => setActiveTab('hist_series')}
-            style={{ paddingLeft: '32px', fontSize: '14px' }}
           >
             <Clock size={17} color="#38bdf8" />
             <span>Last Played ({histSeries.length})</span>

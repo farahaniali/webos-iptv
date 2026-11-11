@@ -141,43 +141,95 @@ export async function getEpisodeInfo(serverUrl, username, password, episodeId) {
  * Providers use several names for external subtitle/audio fields.
  */
 export function normalizeMediaTracks(data) {
+  if (!data) return { subtitles: [], audio: [] };
+
+  const subtitles = [];
+  const audio = [];
+  const seenSub = new Set();
+  const seenAudio = new Set();
+
+  const addSub = (sub) => {
+    const key = (sub.src || '') + '_' + (sub.lang || '') + '_' + (sub.name || '');
+    if (!seenSub.has(key)) {
+      seenSub.add(key);
+      subtitles.push(sub);
+    }
+  };
+
+  const addAudio = (aud) => {
+    const key = (aud.src || '') + '_' + (aud.lang || '') + '_' + (aud.name || '');
+    if (!seenAudio.has(key)) {
+      seenAudio.add(key);
+      audio.push(aud);
+    }
+  };
+
   const sources = [
     data?.episode_data,
     data?.movie_data,
     data?.info,
     data,
   ].filter(Boolean);
-  const candidates = [];
-  sources.forEach((source) => {
-    ['tracks', 'subtitles', 'subtitle_tracks', 'audio_tracks'].forEach((key) => {
-      if (Array.isArray(source[key])) candidates.push(...source[key]);
-    });
-    if (source.subtitle) candidates.push({ subtitle: source.subtitle, language: source.subtitle_language });
-    if (source.subtitle_url) candidates.push({ subtitle_url: source.subtitle_url, language: source.subtitle_language });
-  });
 
-  const subtitles = [];
-  const audio = [];
-  candidates.forEach((rawTrack, index) => {
-    const track = typeof rawTrack === 'string' ? { subtitle: rawTrack } : rawTrack;
-    const type = String(track?.type || track?.kind || '').toLowerCase();
-    const subtitleUrl = track?.src || track?.url || track?.file || track?.subtitle_url || track?.subtitleUrl || track?.subtitle;
-    const name = track?.label || track?.name || track?.title || track?.language || track?.lang;
-    if (subtitleUrl && (type.includes('sub') || type.includes('caption') || track?.subtitle_url || track?.subtitleUrl || track?.subtitle)) {
-      subtitles.push({
-        id: 'external-subtitle-' + index,
-        name: name || 'Subtitle ' + (subtitles.length + 1),
-        lang: track?.language || track?.lang || '',
-        src: subtitleUrl,
-        kind: 'subtitles',
+  sources.forEach((source) => {
+    // 1. Audio from object/array (ffprobe format from Xtream)
+    const audSrc = source.audio || source.audio_streams || source.audio_tracks;
+    if (audSrc) {
+      const list = Array.isArray(audSrc) ? audSrc : Object.values(audSrc);
+      list.forEach((a, idx) => {
+        if (!a) return;
+        const lang = (a.tags?.language || a.language || a.lang || '').toLowerCase().slice(0, 3);
+        const name = a.tags?.title || a.title || a.name || a.label || (lang ? `${lang.toUpperCase()} Audio` : `Audio Track ${idx + 1}`);
+        addAudio({
+          id: `audio-${idx}`,
+          name,
+          lang: lang || 'und',
+          src: a.src || a.url || a.file || '',
+          kind: 'audio',
+        });
       });
-    } else if (name && (type.includes('audio') || type.includes('dub'))) {
-      audio.push({
-        id: 'external-audio-' + index,
-        name,
-        lang: track?.language || track?.lang || '',
-        src: track?.src || track?.url || track?.file || track?.audio_url || track?.audioUrl,
+    }
+
+    // 2. Subtitles from object/array/strings
+    const subSrc = source.subtitles || source.subtitle_tracks || source.tracks;
+    if (subSrc) {
+      const list = Array.isArray(subSrc) ? subSrc : Object.values(subSrc);
+      list.forEach((s, idx) => {
+        if (!s) return;
+        if (typeof s === 'string') {
+          if (/^https?:|\.srt|\.vtt/i.test(s)) {
+            addSub({ id: `sub-url-${idx}`, name: `Subtitle ${idx + 1}`, lang: 'und', src: s, kind: 'subtitles' });
+          } else {
+            addSub({ id: `sub-lang-${idx}`, name: `${s.toUpperCase()} Subtitle`, lang: s.toLowerCase().slice(0, 3), kind: 'subtitles' });
+          }
+        } else if (typeof s === 'object') {
+          const subUrl = s.src || s.url || s.file || s.subtitle_url || s.subtitleUrl || s.subtitle;
+          const lang = (s.tags?.language || s.language || s.lang || '').toLowerCase().slice(0, 3);
+          const name = s.tags?.title || s.label || s.name || s.title || (lang ? `${lang.toUpperCase()} Subtitle` : `Subtitle ${idx + 1}`);
+          addSub({
+            id: `sub-${idx}`,
+            name,
+            lang: lang || 'und',
+            src: subUrl || '',
+            kind: 'subtitles',
+          });
+        }
       });
+    }
+
+    // 3. Direct subtitle fields (subtitle_url, external_subtitle)
+    if (source.subtitle_url || source.external_subtitle || source.suburl || source.subtitle) {
+      const url = source.subtitle_url || source.external_subtitle || source.suburl || source.subtitle;
+      if (typeof url === 'string') {
+        const lang = (source.subtitle_language || source.language || 'und').toLowerCase().slice(0, 3);
+        addSub({
+          id: 'sub-direct-0',
+          name: source.subtitle_name || (lang ? `${lang.toUpperCase()} Subtitle` : 'Subtitle'),
+          lang,
+          src: url,
+          kind: 'subtitles',
+        });
+      }
     }
   });
 
@@ -217,17 +269,69 @@ export async function closeStreamSession(serverUrl, username, password, streamId
 }
 
 /**
- * Generate stream playback URL
+ * Generate stream playback URL with optional audio language parameter
  */
 export function buildStreamUrl(serverUrl, username, password, streamId, type = 'live', extension = 'mp4') {
   const base = normalizeUrl(serverUrl);
   if (type === 'live') {
     return `${base}/live/${username}/${password}/${streamId}.m3u8`;
   } else if (type === 'movie') {
-    // Return primary media container
     return `${base}/movie/${username}/${password}/${streamId}.${extension || 'mp4'}`;
   } else if (type === 'series') {
     return `${base}/series/${username}/${password}/${streamId}.${extension || 'mp4'}`;
   }
   return '';
+}
+
+/**
+ * Generate stream playback URL with audio language override.
+ * Many Xtream servers support passing &audio_language=XXX to select which 
+ * built-in audio track / dubbing channel to serve from the same MKV/MP4 file.
+ * Also supports external subtitle URL injection via &subtitle_url= parameter.
+ */
+export function buildStreamUrlWithAudioLanguage(streamUrl, serverUrl, username, password, streamId, audioLang) {
+  if (!audioLang || !streamUrl) return null;
+
+  const baseUrl = serverUrl.replace(/\/+$/, '');
+  let url;
+
+  // Build the base movie/series URL with audio language parameter
+  switch (true) {
+    case /\/movie\//.test(streamUrl): {
+      const extMatch = streamUrl.match(/\.([a-z]+)$/);
+      const ext = extMatch ? extMatch[1] : 'mkv';
+      const id = streamId;
+      url = `${baseUrl}/movie/${username}/${password}/${id}.${ext}?audio_language=${encodeURIComponent(audioLang)}`;
+      break;
+    }
+    case /\/series\//.test(streamUrl): {
+      const extMatch = streamUrl.match(/\.([a-z]+)$/);
+      const ext = extMatch ? extMatch[1] : 'mp4';
+      url = `${baseUrl}/series/${username}/${password}/${streamId}.${ext}?audio_language=${encodeURIComponent(audioLang)}`;
+      break;
+    }
+    default:
+      // Fallback: append query param to any URL
+      const separator = streamUrl.includes('?') ? '&' : '?';
+      url = `${streamUrl}${separator}audio_language=${encodeURIComponent(audioLang)}`;
+  }
+
+  return url;
+}
+
+/**
+ * Resolve audio language from an audio track object.
+ * Audio tracks from Xtream API come with a 'lang' field (e.g., 'eng', 'per', 'rus').
+ */
+export function resolveAudioTrackUrl(audioTrack, currentStreamUrl, serverUrl, username, password, streamId) {
+  if (!audioTrack?.id || !audioTrack?.src && !audioTrack?.lang) return null;
+
+  // If track has a direct URL (external audio file), use it
+  if (audioTrack.src && /^https?:\/\//.test(audioTrack.src)) {
+    return audioTrack.src;
+  }
+
+  // Otherwise build a language-specific stream URL
+  const lang = (audioTrack.lang || 'eng').toLowerCase().slice(0, 3);
+  return buildStreamUrlWithAudioLanguage(currentStreamUrl, serverUrl, username, password, streamId, lang);
 }

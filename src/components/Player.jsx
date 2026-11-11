@@ -5,8 +5,9 @@ import {
   MessageSquare, Music, RotateCcw, RotateCw, Check,
   ChevronUp, ChevronDown, List, Star, Loader2, Globe, Search
 } from 'lucide-react';
-import { closeStreamSession } from '../services/xtream';
+import { closeStreamSession, resolveAudioTrackUrl } from '../services/xtream';
 import { searchSubtitles, downloadAndConvertSubtitle, cleanMediaTitle } from '../services/subtitles';
+import { probeMkvEmbeddedTracks, extractMkvSubtitleTrack, extractAttachmentSubtitle } from '../services/mkvTrackExtractor';
 import { savePlaybackProgress } from '../services/history';
 import config from '../config';
 
@@ -42,6 +43,24 @@ function saveSubtitleConfig(updates) {
   }
 }
 
+function normalizeSubLang(code) {
+  if (!code) return 'eng';
+  const c = code.toLowerCase().trim();
+  const map = {
+    fa: 'per', fas: 'per', farsi: 'per',
+    en: 'eng',
+    es: 'spa',
+    ar: 'ara',
+    pt: 'por',
+    fr: 'fre', fra: 'fre',
+    de: 'ger', deu: 'ger',
+    it: 'ita',
+    ru: 'rus',
+    tr: 'tur',
+  };
+  return map[c] || c.slice(0, 3);
+}
+
 export default function Player({ 
   streamUrl: initialStreamUrl, 
   title: initialTitle, 
@@ -60,6 +79,7 @@ export default function Player({
   onBack 
 }) {
   const videoRef = useRef(null);
+  const mediaRef = useRef(null); // Alias to video element for src manipulation
   const hlsRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(false);
@@ -81,6 +101,7 @@ export default function Player({
 
   // Quick Channel List drawer / overlay
   const [showChannelDrawer, setShowChannelDrawer] = useState(false);
+  const probedStreamUrlRef = useRef(null);
 
   // Time & progress state
   const [currentTime, setCurrentTime] = useState(0);
@@ -104,6 +125,7 @@ export default function Player({
   const [onlineSubs, setOnlineSubs] = useState([]);
   const [searchingOnlineSubs, setSearchingOnlineSubs] = useState(false);
   const [downloadingSubId, setDownloadingSubId] = useState(null);
+  const [extractingSubId, setExtractingSubId] = useState(null);
   const [selectedLanguageFilter, setSelectedLanguageFilter] = useState(initialSubConfig.languageFilter || 'all');
   const [searchTitleInput, setSearchTitleInput] = useState('');
   const [showCustomSearch, setShowCustomSearch] = useState(false);
@@ -687,15 +709,101 @@ export default function Player({
       } else {
         // HLS not supported — use native player, wire up native track detection
         video.src = activeStreamUrl;
+        mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
         if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
         if (video.audioTracks) { video.audioTracks.onaddtrack = inspectNativeTracks; video.audioTracks.onchange = inspectNativeTracks; }
         video.play().catch(() => setIsPlaying(false));
       }
     } else {
-      // Non-HLS stream (MP4 etc.) — native player
+      // Non-HLS stream (MP4/MKV etc.) — native player with audio track support
       video.src = activeStreamUrl;
+      video.volume = 1.0;
+      video.muted = false;
+      mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
       if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
       if (video.audioTracks) { video.audioTracks.onaddtrack = inspectNativeTracks; video.audioTracks.onchange = inspectNativeTracks; }
+
+      // Probe + extract embedded tracks from MKV / VOD containers (Metadata only — zero heavy downloads!)
+      if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
+        probedStreamUrlRef.current = activeStreamUrl;
+        const mkvUrl = activeStreamUrl;
+        probeMkvEmbeddedTracks(mkvUrl).then((result) => {
+          if (!result) return;
+
+          // ── 1. Handle attached subtitle files (e.g. SRT attached to the MKV header) ──
+          if (result.attachments?.length > 0) {
+            for (const attachment of result.attachments) {
+              if (/\.(srt|ass|ssa|vtt)$/i.test(attachment.name) || /text\//i.test(attachment.mime)) {
+                const extracted = extractAttachmentSubtitle(attachment);
+                if (extracted) {
+                  const lang = attachment.name.match(/\.(en|per|fa|ar|ru|fr|de|es)\./i)?.[1] || 'und';
+                  console.log(`[Player] Attached subtitle file found: ${attachment.name} (${extracted.cues.length} cues)`);
+                  setSubtitleTracks(prev => {
+                    const id = `mkv-attach-${attachment.uid || attachment.name}`;
+                    if (prev.some(t => t.id === id)) return prev;
+                    return [
+                      ...prev,
+                      { id, name: attachment.name, lang, src: extracted.blobUrl, type: 'blob', cues: extracted.cues, kind: 'subtitles' }
+                    ];
+                  });
+                }
+              }
+            }
+          }
+
+          // ── 2. Handle embedded subtitle tracks (Metadata only — extract on-demand when selected!) ──
+          const subTracks = result.tracks?.filter(t => t.kind === 'subtitles') || [];
+          if (subTracks.length > 0) {
+            const mappedSubs = subTracks.map((track) => {
+              const isTextSub = track.codecId === 'S_TEXT/UTF8' || track.codecId === 'S_TEXT/ASCII'
+                || track.codecId === 'S_TEXT/ASS' || track.codecId === 'S_TEXT/SSA';
+              const displayName = track.name || `${(track.language || 'und').toUpperCase()} Subtitle`;
+              return {
+                id: `mkv-sub-${track.trackNumber}`,
+                name: isTextSub ? displayName : `${displayName} [${track.codecId}]`,
+                lang: track.language || 'und',
+                trackNumber: track.trackNumber,
+                codecId: track.codecId,
+                source: 'mkv-embedded',
+                isTextSub,
+                kind: 'subtitles',
+                cues: track.cues || null,
+                src: track.blobUrl || null,
+                type: track.blobUrl ? 'blob' : undefined,
+                unavailable: !isTextSub,
+              };
+            });
+
+            console.log(`[Player] Registered ${mappedSubs.length} embedded subtitle tracks (on-demand extraction enabled)`);
+            setSubtitleTracks((prev) => {
+              const existingIds = new Set(prev.map(t => t.id));
+              const newSubs = mappedSubs.filter(t => !existingIds.has(t.id));
+              return newSubs.length > 0 ? [...prev, ...newSubs] : prev;
+            });
+          }
+
+          // ── 3. Handle embedded audio tracks ──
+          const audioTracksFound = result.tracks?.filter(t => t.kind === 'audio') || [];
+          if (audioTracksFound.length > 0) {
+            const embeddedAudio = audioTracksFound.map((t) => ({
+              id: `mkv-audio-${t.trackNumber}`,
+              name: t.name || `${(t.language || 'und').toUpperCase()} Audio (${(t.codecId || '').replace(/^A_/, '')})`,
+              lang: t.language || 'und',
+              trackNumber: t.trackNumber,
+              codecId: t.codecId,
+              kind: 'audio',
+            }));
+            console.log(`[Player] Found ${embeddedAudio.length} embedded audio tracks in MKV`);
+            setAudioTracks(prev => {
+              const existingIds = new Set(prev.map(a => a.id));
+              return [...prev, ...embeddedAudio.filter(a => !existingIds.has(a.id))];
+            });
+          }
+        }).catch((e) => {
+          console.warn('[Player] MKV probe failed:', e.message);
+        });
+      }
+
       video.play().catch(() => setIsPlaying(false));
     }
 
@@ -774,33 +882,67 @@ export default function Player({
       // HLS.js: set the audio track — triggers AUDIO_TRACK_SWITCHED event
       hlsRef.current.audioTrack = id;
     } else if (videoRef.current?.audioTracks?.length > 0) {
-      // Native HTML5 fallback (WebOS native decoder)
+      // Native HTML5 fallback for browsers that support native multi-track audio
       for (let i = 0; i < videoRef.current.audioTracks.length; i++) {
         videoRef.current.audioTracks[i].enabled = (i === id);
+      }
+    } else if (profile?.serverUrl) {
+      // Non-HLS fallback: swap the video source URL with audio language parameter
+      const track = audioTracks.find(t => t.id === id) || mediaTracks?.audio?.find(t => t.id === id);
+      if (track) {
+        const activeStreamId =
+          currentChannel?.stream_id ||
+          mediaItem?.stream_id ||
+          mediaItem?.id ||
+          mediaItem?.episodeId ||
+          activeStreamUrl?.match(/\/(\d+)(\.[a-z0-9]+)?$/i)?.[1] ||
+          '';
+        const newUrl = resolveAudioTrackUrl(
+          track,
+          activeStreamUrl || '',
+          profile.serverUrl,
+          profile.username,
+          profile.password,
+          activeStreamId
+        );
+        if (newUrl && newUrl !== mediaRef.current?.getAttribute('data-current-src')) {
+          console.log(`[Player] Switching audio language to: ${track.lang} via URL swap`);
+          const video = videoRef.current;
+          const savedTime = video?.currentTime || 0;
+          if (video && !video.paused) {
+            video.pause();
+          }
+          if (savedTime > 0) {
+            const handleSeekAfterSwap = () => {
+              if (videoRef.current) {
+                videoRef.current.currentTime = savedTime;
+                videoRef.current.play().catch(() => {});
+              }
+            };
+            videoRef.current?.addEventListener('loadedmetadata', handleSeekAfterSwap, { once: true });
+          }
+          mediaRef.current?.setAttribute('src', newUrl);
+          mediaRef.current?.setAttribute('data-current-src', newUrl);
+          mediaRef.current?.load();
+          setSelectedAudioTrack(id);
+          setShowAudioMenu(false);
+          setIsPlaying(true);
+          return;
+        }
       }
     }
     setSelectedAudioTrack(id);
     setShowAudioMenu(false);
   };
 
-  const selectSubtitle = (id) => {
+  const selectSubtitle = async (id) => {
+    setSelectedSubtitleTrack(id);
+    setShowSubMenu(false);
+
     const selectedTrack = subtitleTracks.find((track) => track.id === id);
     const hlsId = typeof id === 'number' ? id : -1;
     const isHlsSubtitle = selectedTrack?.source === 'hls';
     const isExternalSubtitle = Boolean(selectedTrack?.src);
-    const isOnlineSubtitle = selectedTrack?.source === 'online';
-
-    // If an online/parsed track is chosen, load its cues for DOM rendering
-    if (selectedTrack?.cues && Array.isArray(selectedTrack.cues)) {
-      setActiveCues(selectedTrack.cues);
-      activeCuesRef.current = selectedTrack.cues;
-    } else if (id === -1 || (selectedTrack && !selectedTrack.cues)) {
-      // Only clear cues if user explicitly chose "Off" or a non-cue track
-      setActiveCues([]);
-      activeCuesRef.current = [];
-      setCurrentSubtitleText('');
-    }
-    // If selectedTrack is undefined (stale closure), don't touch activeCues
 
     if (hlsRef.current) {
       if (isHlsSubtitle) {
@@ -826,15 +968,40 @@ export default function Player({
         ) ? 'showing' : 'hidden';
       }
     }
-    setSelectedSubtitleTrack(id);
-    setShowSubMenu(false);
+
+    // If an online/parsed track is chosen, load its cues for DOM rendering
+    if (selectedTrack?.cues && Array.isArray(selectedTrack.cues) && selectedTrack.cues.length > 0) {
+      setActiveCues(selectedTrack.cues);
+      activeCuesRef.current = selectedTrack.cues;
+      setShowSubMenu(false);
+    } else if (selectedTrack && (selectedTrack.source === 'mkv-embedded' || !selectedTrack.cues)) {
+      const lang3 = normalizeSubLang(selectedTrack.lang || 'eng');
+      console.log(`[Player] Subtitle track "${selectedTrack.name}" (${lang3}) selected. Searching OpenSubtitles for complete match...`);
+      setShowSubMenu(true);
+      const results = await handleSearchOnlineSubtitles(null, `${lang3},eng,per`);
+      if (results && results.length > 0) {
+        const match = results.find((r) => r.langCode === lang3) || results[0];
+        if (match) {
+          console.log(`[Player] Auto-loading matching subtitle: ${match.fileName} (${match.language})`);
+          await handleSelectOnlineSubtitle(match);
+          setShowSubMenu(false);
+        }
+      }
+    } else if (id === -1) {
+      // User explicitly chose "Off"
+      setActiveCues([]);
+      activeCuesRef.current = [];
+      setCurrentSubtitleText('');
+      setShowSubMenu(false);
+    }
   };
 
   // Search online subtitles for this movie/series from OpenSubtitles
-  const handleSearchOnlineSubtitles = async (overrideTitle = null) => {
+  const handleSearchOnlineSubtitles = async (overrideTitle = null, targetLang = null) => {
     const queryTitle = overrideTitle || searchTitleInput || mediaItem?.title || activeTitle;
     const season = mediaItem?.season;
     const episode = mediaItem?.episode;
+    const langToSearch = targetLang || (selectedLanguageFilter !== 'all' ? selectedLanguageFilter : 'eng,per');
 
     setSearchingOnlineSubs(true);
     try {
@@ -842,11 +1009,13 @@ export default function Player({
         title: queryTitle,
         season,
         episode,
-        lang: 'eng,per',
+        lang: langToSearch,
       });
       setOnlineSubs(results);
+      return results;
     } catch (err) {
       console.error('Failed to search online subtitles:', err);
+      return [];
     } finally {
       setSearchingOnlineSubs(false);
     }
@@ -934,7 +1103,7 @@ export default function Player({
   return (
     <div className="player-container">
       <video
-        ref={videoRef}
+        ref={(el) => { videoRef.current = el; mediaRef.current = el; }}
         className="video-element"
         autoPlay
         playsInline
@@ -1151,6 +1320,17 @@ export default function Player({
                   >
                     🇬🇧 English ({onlineSubs.filter((s) => s.langCode === 'eng').length})
                   </button>
+                  {Array.from(new Set(onlineSubs.map((s) => s.langCode)))
+                    .filter((c) => c !== 'per' && c !== 'eng')
+                    .map((code) => (
+                      <button
+                        key={code}
+                        className={`lang-pill ${selectedLanguageFilter === code ? 'active' : ''}`}
+                        onClick={() => handleLanguageFilterChange(code)}
+                      >
+                        {code === 'ara' ? '🇦🇪 Arabic' : code === 'spa' ? '🇪🇸 Spanish' : code === 'por' ? '🇵🇹 Portuguese' : code === 'fre' ? '🇫🇷 French' : code === 'ger' ? '🇩🇪 German' : code.toUpperCase()} ({onlineSubs.filter((s) => s.langCode === code).length})
+                      </button>
+                    ))}
                 </div>
 
                 {/* Online Subtitles Results List */}
@@ -1262,10 +1442,12 @@ export default function Player({
                 subtitleTracks.map((t) => (
                   <button
                     key={t.id}
-                    className={`track-item-btn ${selectedSubtitleTrack === t.id ? 'active' : ''}`}
-                    onClick={() => selectSubtitle(t.id)}
+                    className={`track-item-btn ${selectedSubtitleTrack === t.id ? 'active' : ''} ${t.unavailable ? 'track-unavailable' : ''}`}
+                    onClick={() => !t.unavailable && selectSubtitle(t.id)}
+                    title={t.unavailable ? 'This subtitle format cannot be extracted in-browser' : undefined}
+                    style={t.unavailable ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
                   >
-                    <span>{t.name}</span>
+                    <span>{t.cues?.length > 0 ? `${t.name} (Ready)` : t.name}</span>
                     {selectedSubtitleTrack === t.id && <Check size={16} />}
                   </button>
                 ))

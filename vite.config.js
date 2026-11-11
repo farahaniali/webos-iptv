@@ -60,9 +60,13 @@ function iptvCorsProxyPlugin() {
             });
 
             proxyReq.on('error', (err) => {
-              console.error('Proxy forward error:', err.message);
-              res.statusCode = 502;
-              res.end(JSON.stringify({ error: `Proxy failed to connect: ${err.message}` }));
+              if (err.code !== 'ECONNRESET') {
+                console.error('Proxy forward error:', err.message);
+              }
+              if (!res.headersSent) {
+                res.statusCode = 502;
+                res.end(JSON.stringify({ error: `Proxy failed to connect: ${err.message}` }));
+              }
             });
 
             if (req.method === 'POST') {

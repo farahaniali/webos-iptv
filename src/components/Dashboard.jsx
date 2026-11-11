@@ -301,7 +301,7 @@ function HomeView({ profile, slides, liveFavorites, vodFavorites, seriesFavorite
               const id = item.stream_id || item.series_id || item.id;
               return (
                 <MediaCard
-                  key={`${type}-${id}`}
+                  key={`${type}-${id}-${index}`}
                   item={item}
                   index={index}
                   isFav={isItemFavorite(
@@ -1195,7 +1195,7 @@ export default function Dashboard({
 
                     return (
                       <MediaCard
-                        key={id}
+                        key={`${id}-${idx}`}
                         item={item}
                         index={idx}
                         isFav={isFav}

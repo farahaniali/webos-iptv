@@ -1638,18 +1638,55 @@ export default function Player({
           </button>
           <div className="header-info">
             <h2 className="title">{activeTitle}</h2>
-            {isLive && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span className="badge-live">LIVE</span>
-                {channelPlaylist.length > 0 && (
-                  <span className="badge-channel-count">
-                    {currentIndex + 1} / {channelPlaylist.length}
-                  </span>
-                )}
-              </div>
-            )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {isLive && <span className="badge-live">LIVE</span>}
+              {isLive && channelPlaylist.length > 0 && (
+                <span className="badge-channel-count">
+                  {currentIndex + 1} / {channelPlaylist.length}
+                </span>
+              )}
+              {detectedAudioCodec && (
+                <span
+                  className="badge-channel-count"
+                  style={{
+                    background: hasDolbyTrack ? 'rgba(217, 119, 6, 0.3)' : 'rgba(255,255,255,0.15)',
+                    border: hasDolbyTrack ? '1px solid #d97706' : '1px solid rgba(255,255,255,0.2)',
+                    color: hasDolbyTrack ? '#fcd34d' : '#e2e8f0',
+                    fontWeight: 600,
+                  }}
+                >
+                  {hasDolbyTrack ? `Dolby ${audioCodecLabel}` : detectedAudioCodec.toUpperCase()}
+                </span>
+              )}
+            </div>
           </div>
         </div>
+
+        {/* Desktop Browser Dolby Audio Notice */}
+        {hasDolbyTrack && !isTvEnvironment && !isBrowserDolbySupported && (
+          <div style={{
+            position: 'absolute',
+            top: '80px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'rgba(15, 23, 42, 0.94)',
+            border: '1px solid #f59e0b',
+            borderRadius: '8px',
+            padding: '8px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            zIndex: 150,
+            maxWidth: '90%',
+            boxShadow: '0 8px 30px rgba(0,0,0,0.7)',
+            pointerEvents: 'none',
+          }}>
+            <VolumeX size={20} color="#f59e0b" style={{ flexShrink: 0 }} />
+            <span style={{ fontSize: '12px', color: '#fef3c7', lineHeight: 1.4 }}>
+              <strong>Dolby {audioCodecLabel}:</strong> Desktop browsers (Chrome/Edge) do not have a built-in Dolby license, so this track plays silently on PC. <strong>It will play with full surround sound on your LG webOS TV.</strong>
+            </span>
+          </div>
+        )}
 
         {/* Bottom Section */}
         <div className="player-bottom-group">

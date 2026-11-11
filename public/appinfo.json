@@ -1,6 +1,6 @@
 {
   "id": "com.iptv.webosapp",
-  "version": "1.6.3",
+  "version": "1.6.5",
   "vendor": "IPTV Streamer",
   "type": "web",
   "main": "index.html",

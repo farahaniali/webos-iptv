@@ -439,25 +439,16 @@ export default function Player({
     }
   };
 
-  // Inspect HTML5 Native Audio & Subtitle Tracks — only used when HLS.js is NOT available (native playback)
+  // Inspect HTML5 Native Subtitle Text Tracks (NOT audioTracks — see below for why).
+  // On Chromium/Edge, MKV subtitle streams are incorrectly exposed via video.audioTracks, NOT video.textTracks.
+  // We intentionally do NOT use video.audioTracks here — the Xtream API ffprobe result (mediaTracks.audio)
+  // is the authoritative audio track list and is already set before playback starts.
   const inspectNativeTracks = () => {
     if (!videoRef.current) return;
-    // Skip if HLS.js is managing tracks — it handles its own events
-    if (hlsRef.current) return;
+    if (hlsRef.current) return; // HLS.js manages its own tracks
     const video = videoRef.current;
 
-    if (video.audioTracks && video.audioTracks.length > 0) {
-      const nativeAudios = [];
-      let activeIndex = 0;
-      for (let i = 0; i < video.audioTracks.length; i++) {
-        const track = video.audioTracks[i];
-        nativeAudios.push({ id: i, name: track.label || track.language || `Audio ${i + 1}`, lang: track.language || '' });
-        if (track.enabled) activeIndex = i;
-      }
-      setAudioTracks(nativeAudios);
-      setSelectedAudioTrack(activeIndex);
-    }
-
+    // Only handle real WebVTT/text tracks (rarely populated by Chromium for MKV, but handle if present)
     if (video.textTracks && video.textTracks.length > 0) {
       const nativeSubs = [];
       let activeSubIndex = -1;
@@ -469,18 +460,124 @@ export default function Player({
         if (wasShowing) activeSubIndex = i;
       }
       setSubtitleTracks((current) => {
-        const external = current.filter((track) => track.src);
-        return [...external, ...nativeSubs.map((track) => ({ ...track, id: `native-${track.id}`, nativeId: track.id }))];
+        const external = current.filter((track) => track.src || track.source === 'mkv-embedded');
+        const nativeMapped = nativeSubs.map((track) => ({ ...track, id: `native-${track.id}`, nativeId: track.id }));
+        const existingNativeIds = new Set(external.map(t => t.id));
+        const newNative = nativeMapped.filter(t => !existingNativeIds.has(t.id));
+        return newNative.length > 0 ? [...external, ...newNative] : external;
       });
-      setSelectedSubtitleTrack(activeSubIndex >= 0 ? `native-${activeSubIndex}` : -1);
+      if (activeSubIndex >= 0) {
+        setSelectedSubtitleTrack(`native-${activeSubIndex}`);
+      }
     }
   };
+
+  const mkvProbeTimerRef = useRef(null);
 
   const handleLoadedMetadata = () => {
     if (!videoRef.current) return;
     setDuration(videoRef.current.duration || 0);
     inspectNativeTracks();
     performResumeSeek();
+
+    // Probe MKV/MP4 container for embedded subtitle tracks (audio/video tracks come from Xtream API).
+    // Delayed 2.5 s after loadedmetadata so the video connection is fully established first,
+    // avoiding concurrent HTTP requests that trigger HTTP 509 on single-connection IPTV accounts.
+    if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
+      probedStreamUrlRef.current = activeStreamUrl;
+      if (mkvProbeTimerRef.current) clearTimeout(mkvProbeTimerRef.current);
+      mkvProbeTimerRef.current = setTimeout(() => {
+        probeMkvEmbeddedTracks(activeStreamUrl).then((result) => {
+          if (!result) return;
+
+          // ── 1. Attached subtitle files (SRT/ASS attached to MKV header) ──
+          if (result.attachments?.length > 0) {
+            for (const attachment of result.attachments) {
+              if (/\.(srt|ass|ssa|vtt)$/i.test(attachment.name) || /text\//i.test(attachment.mime)) {
+                const extracted = extractAttachmentSubtitle(attachment);
+                if (extracted) {
+                  const lang = attachment.name.match(/\.(en|per|fa|ar|ru|fr|de|es)\./i)?.[1] || 'und';
+                  setSubtitleTracks(prev => {
+                    const id = `mkv-attach-${attachment.uid || attachment.name}`;
+                    if (prev.some(t => t.id === id)) return prev;
+                    return [...prev, { id, name: attachment.name, lang, src: extracted.blobUrl, type: 'blob', cues: extracted.cues, kind: 'subtitles' }];
+                  });
+                }
+              }
+            }
+          }
+
+          // ── 2. Embedded subtitle tracks (on-demand extraction) ──
+          const subTracks = result.tracks?.filter(t => t.kind === 'subtitles') || [];
+          if (subTracks.length > 0) {
+            const mappedSubs = subTracks.map((track) => {
+              const isTextSub = track.codecId === 'S_TEXT/UTF8' || track.codecId === 'S_TEXT/ASCII'
+                || track.codecId === 'S_TEXT/ASS' || track.codecId === 'S_TEXT/SSA';
+              const displayName = track.name || `${(track.language || 'und').toUpperCase()} Subtitle`;
+              return {
+                id: `mkv-sub-${track.trackNumber}`,
+                name: isTextSub ? displayName : `${displayName} [${track.codecId}]`,
+                lang: track.language || 'und',
+                trackNumber: track.trackNumber,
+                codecId: track.codecId,
+                source: 'mkv-embedded',
+                isTextSub,
+                kind: 'subtitles',
+                cues: track.cues || null,
+                src: track.blobUrl || null,
+                type: track.blobUrl ? 'blob' : undefined,
+                unavailable: !isTextSub,
+              };
+            });
+            console.log(`[Player] Registered ${mappedSubs.length} embedded subtitle tracks`);
+            setSubtitleTracks((prev) => {
+              const existingIds = new Set(prev.map(t => t.id));
+              const newSubs = mappedSubs.filter(t => !existingIds.has(t.id));
+              return newSubs.length > 0 ? [...prev, ...newSubs] : prev;
+            });
+          }
+
+          // ── 3. Embedded audio tracks — only use if Xtream API gave us nothing ──
+          const audioTracksFound = result.tracks?.filter(t => t.kind === 'audio') || [];
+          if (audioTracksFound.length > 0) {
+            setAudioTracks(prev => {
+              // If Xtream API already provided audio tracks, only enrich codec info — don't replace
+              if (prev.length > 0) {
+                if (audioTracksFound.length === 1 && prev.length === 1) {
+                  const rawCodec = (audioTracksFound[0].codecId || '').replace(/^A_/, '').toLowerCase();
+                  const codecUpper = rawCodec ? rawCodec.toUpperCase() : '';
+                  return [{
+                    ...prev[0],
+                    codecId: audioTracksFound[0].codecId,
+                    codec: rawCodec || prev[0].codec,
+                    name: (prev[0].codec && prev[0].name.toLowerCase().includes(rawCodec))
+                      ? prev[0].name
+                      : `${prev[0].name}${codecUpper ? ` (${codecUpper})` : ''}`,
+                  }];
+                }
+                return prev; // multi-track: trust Xtream API
+              }
+              // Xtream API gave nothing — use MKV probe result
+              console.log(`[Player] Found ${audioTracksFound.length} embedded audio tracks in MKV`);
+              return audioTracksFound.map((t) => {
+                const rawCodec = (t.codecId || '').replace(/^A_/, '');
+                return {
+                  id: `mkv-audio-${t.trackNumber}`,
+                  name: t.name || `${(t.language || 'und').toUpperCase()} Audio${rawCodec ? ` (${rawCodec.toUpperCase()})` : ''}`,
+                  lang: t.language || 'und',
+                  trackNumber: t.trackNumber,
+                  codec: rawCodec.toLowerCase(),
+                  codecId: t.codecId,
+                  kind: 'audio',
+                };
+              });
+            });
+          }
+        }).catch((e) => {
+          console.warn('[Player] MKV probe failed (non-critical):', e.message);
+        });
+      }, 2500); // 2.5 s delay — video is playing before we open a second connection
+    }
   };
 
   // Remote controls & keyboard navigation
@@ -759,8 +856,8 @@ export default function Player({
         // HLS not supported — use native player, wire up native track detection
         video.src = activeStreamUrl;
         mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
+        // Only listen to textTracks (WebVTT). audioTracks on Chromium MKV contains subtitle streams — handled in handleLoadedMetadata via MKV probe.
         if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
-        if (video.audioTracks) { video.audioTracks.onaddtrack = inspectNativeTracks; video.audioTracks.onchange = inspectNativeTracks; }
         video.play().catch(() => setIsPlaying(false));
       }
     } else {
@@ -769,8 +866,8 @@ export default function Player({
       video.volume = 1.0;
       video.muted = false;
       mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
+      // Only listen to textTracks (WebVTT). audioTracks on Chromium MKV contains subtitle streams — handled via MKV probe.
       if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
-      if (video.audioTracks) { video.audioTracks.onaddtrack = inspectNativeTracks; video.audioTracks.onchange = inspectNativeTracks; }
 
       video.play().catch(() => setIsPlaying(false));
     }
@@ -791,6 +888,10 @@ export default function Player({
       if (retryTimeoutRef.current) {
         clearTimeout(retryTimeoutRef.current);
         retryTimeoutRef.current = null;
+      }
+      if (mkvProbeTimerRef.current) {
+        clearTimeout(mkvProbeTimerRef.current);
+        mkvProbeTimerRef.current = null;
       }
       if (hlsRef.current) {
         try {

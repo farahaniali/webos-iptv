@@ -8,7 +8,7 @@
  * 4. Cluster block demuxing for S_TEXT/UTF8 and S_TEXT/ASS subtitle cues
  */
 
-import { parseSRTCues } from './subtitles';
+import { parseSRTCues } from './subtitles.js';
 
 // ──────────────────────────────────────────────────────────────
 // Matroska EBML element IDs (exact spec values, unsigned 32-bit)

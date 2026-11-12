@@ -175,9 +175,24 @@ export function normalizeMediaTracks(data) {
     // 1. Audio from object/array (ffprobe format from Xtream)
     const audSrc = source.audio || source.audio_streams || source.audio_tracks;
     if (audSrc) {
-      const list = Array.isArray(audSrc) ? audSrc : Object.values(audSrc);
+      let list;
+      if (Array.isArray(audSrc)) {
+        // Already an array of track objects
+        list = audSrc;
+      } else if (audSrc && typeof audSrc === 'object') {
+        // Single ffprobe audio object (has codec_name/codec_type) vs a keyed map of track objects.
+        // Xtream often returns: { "index":1, "codec_name":"eac3", "codec_type":"audio", ... }
+        // Object.values() on that would produce ["eac3","audio","48000",...] — wrong!
+        if (audSrc.codec_name || audSrc.codec_type === 'audio' || audSrc.codec_long_name) {
+          list = [audSrc]; // Single ffprobe audio track — wrap in array
+        } else {
+          list = Object.values(audSrc); // Keyed map: { "0": {...}, "1": {...} }
+        }
+      } else {
+        list = [];
+      }
       list.forEach((a, idx) => {
-        if (!a) return;
+        if (!a || typeof a !== 'object') return; // Skip primitive values
         const lang = (a.tags?.language || a.language || a.lang || '').toLowerCase().slice(0, 3);
         const codec = (a.codec_name || a.codec || '').toLowerCase();
         const channels = a.channels ? `${a.channels}ch` : (a.channel_layout ? a.channel_layout.replace(/\(.*\)/, '') : '');

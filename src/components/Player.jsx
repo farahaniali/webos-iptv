@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { closeStreamSession, resolveAudioTrackUrl } from '../services/xtream';
 import { searchSubtitles, downloadAndConvertSubtitle, cleanMediaTitle } from '../services/subtitles';
-import { probeMkvEmbeddedTracks, extractMkvSubtitleTrack, extractAttachmentSubtitle } from '../services/mkvTrackExtractor';
+import { probeMkvEmbeddedTracks, extractAttachmentSubtitle } from '../services/mkvTrackExtractor';
 import { savePlaybackProgress } from '../services/history';
 import config from '../config';
 
@@ -105,6 +105,7 @@ export default function Player({
   // Quick Channel List drawer / overlay
   const [showChannelDrawer, setShowChannelDrawer] = useState(false);
   const probedStreamUrlRef = useRef(null);
+  const probedSubtitleTracksRef = useRef({ url: null, tracks: [] });
 
   // Time & progress state
   const [currentTime, setCurrentTime] = useState(0);
@@ -116,6 +117,12 @@ export default function Player({
   const [selectedAudioTrack, setSelectedAudioTrack] = useState(0);
   const [subtitleTracks, setSubtitleTracks] = useState([]);
   const [selectedSubtitleTrack, setSelectedSubtitleTrack] = useState(-1);
+  const subtitleTracksRef = useRef([]);
+  const subtitleStreamUrlRef = useRef(null);
+
+  useEffect(() => {
+    subtitleTracksRef.current = subtitleTracks;
+  }, [subtitleTracks]);
 
   // Popups for tracks
   const [showAudioMenu, setShowAudioMenu] = useState(false);
@@ -439,16 +446,18 @@ export default function Player({
     }
   };
 
-  // Inspect HTML5 Native Subtitle Text Tracks (NOT audioTracks — see below for why).
-  // On Chromium/Edge, MKV subtitle streams are incorrectly exposed via video.audioTracks, NOT video.textTracks.
-  // We intentionally do NOT use video.audioTracks here — the Xtream API ffprobe result (mediaTracks.audio)
-  // is the authoritative audio track list and is already set before playback starts.
+  // Inspect HTML5 Native Subtitle Text Tracks (NOT audioTracks).
+  // On Chromium/Edge playing MKV, video.audioTracks contains ALL non-video streams (audio + subtitle streams
+  // mixed together). We intentionally NEVER read video.audioTracks here — the Xtream API ffprobe result
+  // (mediaTracks.audio) is set before playback and is authoritative for the audio track list.
+  // MKV probing is also intentionally disabled: IPTV accounts with max_connections=1 get HTTP 509
+  // the moment a second Range request hits the server while video is streaming.
   const inspectNativeTracks = () => {
     if (!videoRef.current) return;
     if (hlsRef.current) return; // HLS.js manages its own tracks
     const video = videoRef.current;
 
-    // Only handle real WebVTT/text tracks (rarely populated by Chromium for MKV, but handle if present)
+    // Only handle real WebVTT/text tracks (rarely populated by Chromium for MKV)
     if (video.textTracks && video.textTracks.length > 0) {
       const nativeSubs = [];
       let activeSubIndex = -1;
@@ -460,11 +469,10 @@ export default function Player({
         if (wasShowing) activeSubIndex = i;
       }
       setSubtitleTracks((current) => {
-        const external = current.filter((track) => track.src || track.source === 'mkv-embedded');
         const nativeMapped = nativeSubs.map((track) => ({ ...track, id: `native-${track.id}`, nativeId: track.id }));
-        const existingNativeIds = new Set(external.map(t => t.id));
-        const newNative = nativeMapped.filter(t => !existingNativeIds.has(t.id));
-        return newNative.length > 0 ? [...external, ...newNative] : external;
+        const existingIds = new Set(current.map(t => t.id));
+        const newNative = nativeMapped.filter(t => !existingIds.has(t.id));
+        return newNative.length > 0 ? [...current, ...newNative] : current;
       });
       if (activeSubIndex >= 0) {
         setSelectedSubtitleTrack(`native-${activeSubIndex}`);
@@ -472,112 +480,11 @@ export default function Player({
     }
   };
 
-  const mkvProbeTimerRef = useRef(null);
-
   const handleLoadedMetadata = () => {
     if (!videoRef.current) return;
     setDuration(videoRef.current.duration || 0);
     inspectNativeTracks();
     performResumeSeek();
-
-    // Probe MKV/MP4 container for embedded subtitle tracks (audio/video tracks come from Xtream API).
-    // Delayed 2.5 s after loadedmetadata so the video connection is fully established first,
-    // avoiding concurrent HTTP requests that trigger HTTP 509 on single-connection IPTV accounts.
-    if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
-      probedStreamUrlRef.current = activeStreamUrl;
-      if (mkvProbeTimerRef.current) clearTimeout(mkvProbeTimerRef.current);
-      mkvProbeTimerRef.current = setTimeout(() => {
-        probeMkvEmbeddedTracks(activeStreamUrl).then((result) => {
-          if (!result) return;
-
-          // ── 1. Attached subtitle files (SRT/ASS attached to MKV header) ──
-          if (result.attachments?.length > 0) {
-            for (const attachment of result.attachments) {
-              if (/\.(srt|ass|ssa|vtt)$/i.test(attachment.name) || /text\//i.test(attachment.mime)) {
-                const extracted = extractAttachmentSubtitle(attachment);
-                if (extracted) {
-                  const lang = attachment.name.match(/\.(en|per|fa|ar|ru|fr|de|es)\./i)?.[1] || 'und';
-                  setSubtitleTracks(prev => {
-                    const id = `mkv-attach-${attachment.uid || attachment.name}`;
-                    if (prev.some(t => t.id === id)) return prev;
-                    return [...prev, { id, name: attachment.name, lang, src: extracted.blobUrl, type: 'blob', cues: extracted.cues, kind: 'subtitles' }];
-                  });
-                }
-              }
-            }
-          }
-
-          // ── 2. Embedded subtitle tracks (on-demand extraction) ──
-          const subTracks = result.tracks?.filter(t => t.kind === 'subtitles') || [];
-          if (subTracks.length > 0) {
-            const mappedSubs = subTracks.map((track) => {
-              const isTextSub = track.codecId === 'S_TEXT/UTF8' || track.codecId === 'S_TEXT/ASCII'
-                || track.codecId === 'S_TEXT/ASS' || track.codecId === 'S_TEXT/SSA';
-              const displayName = track.name || `${(track.language || 'und').toUpperCase()} Subtitle`;
-              return {
-                id: `mkv-sub-${track.trackNumber}`,
-                name: isTextSub ? displayName : `${displayName} [${track.codecId}]`,
-                lang: track.language || 'und',
-                trackNumber: track.trackNumber,
-                codecId: track.codecId,
-                source: 'mkv-embedded',
-                isTextSub,
-                kind: 'subtitles',
-                cues: track.cues || null,
-                src: track.blobUrl || null,
-                type: track.blobUrl ? 'blob' : undefined,
-                unavailable: !isTextSub,
-              };
-            });
-            console.log(`[Player] Registered ${mappedSubs.length} embedded subtitle tracks`);
-            setSubtitleTracks((prev) => {
-              const existingIds = new Set(prev.map(t => t.id));
-              const newSubs = mappedSubs.filter(t => !existingIds.has(t.id));
-              return newSubs.length > 0 ? [...prev, ...newSubs] : prev;
-            });
-          }
-
-          // ── 3. Embedded audio tracks — only use if Xtream API gave us nothing ──
-          const audioTracksFound = result.tracks?.filter(t => t.kind === 'audio') || [];
-          if (audioTracksFound.length > 0) {
-            setAudioTracks(prev => {
-              // If Xtream API already provided audio tracks, only enrich codec info — don't replace
-              if (prev.length > 0) {
-                if (audioTracksFound.length === 1 && prev.length === 1) {
-                  const rawCodec = (audioTracksFound[0].codecId || '').replace(/^A_/, '').toLowerCase();
-                  const codecUpper = rawCodec ? rawCodec.toUpperCase() : '';
-                  return [{
-                    ...prev[0],
-                    codecId: audioTracksFound[0].codecId,
-                    codec: rawCodec || prev[0].codec,
-                    name: (prev[0].codec && prev[0].name.toLowerCase().includes(rawCodec))
-                      ? prev[0].name
-                      : `${prev[0].name}${codecUpper ? ` (${codecUpper})` : ''}`,
-                  }];
-                }
-                return prev; // multi-track: trust Xtream API
-              }
-              // Xtream API gave nothing — use MKV probe result
-              console.log(`[Player] Found ${audioTracksFound.length} embedded audio tracks in MKV`);
-              return audioTracksFound.map((t) => {
-                const rawCodec = (t.codecId || '').replace(/^A_/, '');
-                return {
-                  id: `mkv-audio-${t.trackNumber}`,
-                  name: t.name || `${(t.language || 'und').toUpperCase()} Audio${rawCodec ? ` (${rawCodec.toUpperCase()})` : ''}`,
-                  lang: t.language || 'und',
-                  trackNumber: t.trackNumber,
-                  codec: rawCodec.toLowerCase(),
-                  codecId: t.codecId,
-                  kind: 'audio',
-                };
-              });
-            });
-          }
-        }).catch((e) => {
-          console.warn('[Player] MKV probe failed (non-critical):', e.message);
-        });
-      }, 2500); // 2.5 s delay — video is playing before we open a second connection
-    }
   };
 
   // Remote controls & keyboard navigation
@@ -715,6 +622,8 @@ export default function Player({
     if (!activeStreamUrl || !videoRef.current) return;
 
     const video = videoRef.current;
+    const sameSubtitleStream = subtitleStreamUrlRef.current === activeStreamUrl;
+    subtitleStreamUrlRef.current = activeStreamUrl;
 
     // 1. HARD STOP previous stream immediately so IPTV server closes previous connection
     try {
@@ -742,11 +651,16 @@ export default function Player({
     setCurrentTime(0);
     setDuration(0);
     setAudioTracks([]);
-    setSubtitleTracks([]);
+    const cachedMkvTracks = probedSubtitleTracksRef.current.url === activeStreamUrl
+      ? probedSubtitleTracksRef.current.tracks
+      : [];
+    const preservedTracks = sameSubtitleStream
+      ? subtitleTracksRef.current
+      : [...externalSubtitleTracks, ...cachedMkvTracks];
+    setSubtitleTracks(preservedTracks);
     setSelectedAudioTrack(0);
-    setSelectedSubtitleTrack(-1);
+    if (!sameSubtitleStream) setSelectedSubtitleTrack(-1);
     setAudioTracks(mediaTracks?.audio || []);
-    setSubtitleTracks(externalSubtitleTracks);
 
     // Native track listeners — only wired for non-HLS (native) playback paths
 
@@ -861,15 +775,76 @@ export default function Player({
         video.play().catch(() => setIsPlaying(false));
       }
     } else {
-      // Non-HLS stream (MP4/MKV etc.) — native player with audio track support
-      video.src = activeStreamUrl;
+      // Non-HLS stream (MP4/MKV etc.) — native player.
+      // Avoid a second Range request before playback; some IPTV accounts allow only one
+      // connection per stream and return HTTP 509 when the probe and player overlap.
       video.volume = 1.0;
       video.muted = false;
       mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
-      // Only listen to textTracks (WebVTT). audioTracks on Chromium MKV contains subtitle streams — handled via MKV probe.
       if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
 
-      video.play().catch(() => setIsPlaying(false));
+      const startPlayback = () => {
+        video.src = activeStreamUrl;
+        video.play().catch(() => setIsPlaying(false));
+      };
+
+      if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
+        probedStreamUrlRef.current = activeStreamUrl;
+        probeMkvEmbeddedTracks(activeStreamUrl).then(async (result) => {
+          if (result) {
+            const mappedSubs = [];
+            for (const attachment of result.attachments || []) {
+              if (!/\.(srt|ass|ssa|vtt)$/i.test(attachment.name || '') && !/text\//i.test(attachment.mime || '')) continue;
+              const extracted = extractAttachmentSubtitle(attachment);
+              if (extracted) {
+                mappedSubs.push({
+                  id: `mkv-attach-${attachment.uid || attachment.name}`,
+                  name: attachment.name,
+                  lang: 'und',
+                  src: extracted.blobUrl,
+                  type: 'blob',
+                  cues: extracted.cues,
+                  kind: 'subtitles',
+                });
+              }
+            }
+            for (const track of result.tracks || []) {
+              if (track.kind !== 'subtitles') continue;
+              const isTextSub = /^S_TEXT\/(UTF8|ASCII|ASS|SSA)$/.test(track.codecId || '');
+              mappedSubs.push({
+                id: `mkv-sub-${track.trackNumber}`,
+                name: track.name || `${(track.language || 'und').toUpperCase()} Subtitle`,
+                lang: track.language || 'und',
+                trackNumber: track.trackNumber,
+                codecId: track.codecId,
+                source: 'mkv-embedded',
+                cues: track.cues || null,
+                src: track.blobUrl || null,
+                type: track.blobUrl ? 'blob' : undefined,
+                kind: 'subtitles',
+                isTextSub,
+                unavailable: !isTextSub,
+              });
+            }
+            if (mappedSubs.length > 0) {
+              probedSubtitleTracksRef.current = {
+                url: activeStreamUrl,
+                tracks: mappedSubs,
+              };
+              setSubtitleTracks((current) => {
+                const existing = new Set(current.map((track) => track.id));
+                return [...current, ...mappedSubs.filter((track) => !existing.has(track.id))];
+              });
+            }
+          }
+          // Allow the Range response to close before the media request starts.
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }).catch((e) => {
+          console.warn('[Player] Pre-play MKV probe failed (non-critical):', e.message);
+        }).finally(startPlayback);
+      } else {
+        startPlayback();
+      }
     }
 
     return () => {
@@ -888,10 +863,6 @@ export default function Player({
       if (retryTimeoutRef.current) {
         clearTimeout(retryTimeoutRef.current);
         retryTimeoutRef.current = null;
-      }
-      if (mkvProbeTimerRef.current) {
-        clearTimeout(mkvProbeTimerRef.current);
-        mkvProbeTimerRef.current = null;
       }
       if (hlsRef.current) {
         try {
@@ -985,7 +956,6 @@ export default function Player({
 
   const selectSubtitle = async (id) => {
     setSelectedSubtitleTrack(id);
-    setShowSubMenu(false);
 
     const selectedTrack = subtitleTracks.find((track) => track.id === id);
     const hlsId = typeof id === 'number' ? id : -1;
@@ -1021,7 +991,26 @@ export default function Player({
     if (selectedTrack?.cues && Array.isArray(selectedTrack.cues) && selectedTrack.cues.length > 0) {
       setActiveCues(selectedTrack.cues);
       activeCuesRef.current = selectedTrack.cues;
-      setShowSubMenu(false);
+    } else if (selectedTrack?.src && !selectedTrack.src.startsWith('blob:')) {
+      try {
+        const { blobUrl, cues } = await downloadAndConvertSubtitle(selectedTrack.src);
+        if (!cues || cues.length === 0) {
+          throw new Error('Subtitle file contains no readable cues');
+        }
+        setSubtitleTracks((current) => current.map((track) => (
+          track.id === selectedTrack.id
+            ? { ...track, src: blobUrl, cues, type: 'blob' }
+            : track
+        )));
+        setActiveCues(cues);
+        activeCuesRef.current = cues;
+      } catch (err) {
+        console.error('[Player] Failed to load subtitle track:', err);
+        setActiveCues([]);
+        activeCuesRef.current = [];
+        setCurrentSubtitleText('');
+        alert(`Could not load subtitle: ${err.message}`);
+      }
     } else if (selectedTrack && (selectedTrack.source === 'mkv-embedded' || !selectedTrack.cues)) {
       const lang3 = normalizeSubLang(selectedTrack.lang || 'eng');
       console.log(`[Player] Subtitle track "${selectedTrack.name}" (${lang3}) selected. Searching OpenSubtitles for complete match...`);
@@ -1031,8 +1020,7 @@ export default function Player({
         const match = results.find((r) => r.langCode === lang3) || results[0];
         if (match) {
           console.log(`[Player] Auto-loading matching subtitle: ${match.fileName} (${match.language})`);
-          await handleSelectOnlineSubtitle(match);
-          setShowSubMenu(false);
+          await handleSelectOnlineSubtitle(match, selectedTrack);
         }
       }
     } else if (id === -1) {
@@ -1040,7 +1028,6 @@ export default function Player({
       setActiveCues([]);
       activeCuesRef.current = [];
       setCurrentSubtitleText('');
-      setShowSubMenu(false);
     }
   };
 
@@ -1070,22 +1057,25 @@ export default function Player({
   };
 
   // Download selected subtitle and attach it to the video player
-  const handleSelectOnlineSubtitle = async (sub) => {
+  const handleSelectOnlineSubtitle = async (sub, replaceTrack = null) => {
     setDownloadingSubId(sub.id);
     try {
       const { blobUrl, cues } = await downloadAndConvertSubtitle(sub.downloadUrl);
-      const newTrackId = `online-${sub.id}`;
+      const newTrackId = replaceTrack?.id || `online-${sub.id}`;
       const newTrack = {
         id: newTrackId,
-        name: `[${sub.language === 'Persian' ? 'FA' : 'EN'}] ${sub.fileName || sub.language}`,
+        name: replaceTrack?.name || `[${sub.language === 'Persian' ? 'FA' : 'EN'}] ${sub.fileName || sub.language}`,
         src: blobUrl,
         cues,
         lang: sub.langCode === 'per' ? 'fa' : 'en',
-        source: 'online',
+        source: replaceTrack ? 'mkv-embedded' : 'online',
+        isTextSub: true,
       };
 
       setDownloadedOnlineTracks((prev) => [...prev, newTrack]);
-      setSubtitleTracks((prev) => [...prev.filter((t) => t.id !== newTrackId), newTrack]);
+      if (!replaceTrack) {
+        setSubtitleTracks((prev) => [...prev.filter((t) => t.id !== newTrackId), newTrack]);
+      }
 
       // Activate immediately — set cues directly (no setTimeout/selectSubtitle which suffers
       // from stale closure reading old subtitleTracks state and wiping cues back to [])
@@ -1552,9 +1542,9 @@ export default function Player({
                       {onlineSubs
                         .filter((s) => selectedLanguageFilter === 'all' || s.langCode === selectedLanguageFilter)
                         .slice(0, 15)
-                        .map((sub) => (
+                        .map((sub, index) => (
                           <button
-                            key={sub.id}
+                            key={`${sub.id}-${index}`}
                             className="online-sub-item-btn"
                             disabled={downloadingSubId === sub.id}
                             onClick={() => handleSelectOnlineSubtitle(sub)}

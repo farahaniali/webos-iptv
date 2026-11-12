@@ -243,41 +243,41 @@ export default function App() {
     return <div className="login-screen"><div className="spinner" /></div>;
   }
 
-  // Active Stream / Video Player
-  if (activeStream) {
-    return (
-      <Player
-        streamUrl={activeStream.url}
-        title={activeStream.title}
-        mediaTracks={activeStream.mediaTracks}
-        mediaItem={activeStream.mediaItem}
-        resumeTime={activeStream.resumeTime || activeStream.mediaItem?.resumeTime || 0}
-        isLive={activeStream.isLive}
-        channelPlaylist={activeStream.channelPlaylist || []}
-        initialIndex={activeStream.initialIndex || 0}
-        profile={activeProfile}
-        profileId={activeProfile?.id}
-        channelSwitchArrows={uiConfig.channelSwitchArrows}
-        streamStartMode={uiConfig.streamStartMode}
-        onBack={() => setActiveStream(null)}
-      />
-    );
-  }
-
   // If no profiles yet, show Initial Setup / Login
   if (!activeProfile || profiles.length === 0) {
     return <Login onLoginSuccess={handleLoginSuccess} />;
   }
 
-  // Main Dashboard
+  // Main Dashboard + Player Overlay (Dashboard kept mounted so exiting player preserves exact tab/category/series)
   return (
     <>
-      <Dashboard
-        profile={activeProfile}
-        userInfo={userInfo}
-        onOpenProfiles={() => setShowProfilesModal(true)}
-        onPlayStream={(stream) => setActiveStream(stream)}
-      />
+      <div style={{ display: activeStream ? 'none' : 'contents' }}>
+        <Dashboard
+          isActive={!activeStream}
+          profile={activeProfile}
+          userInfo={userInfo}
+          onOpenProfiles={() => setShowProfilesModal(true)}
+          onPlayStream={(stream) => setActiveStream(stream)}
+        />
+      </div>
+
+      {activeStream && (
+        <Player
+          streamUrl={activeStream.url}
+          title={activeStream.title}
+          mediaTracks={activeStream.mediaTracks}
+          mediaItem={activeStream.mediaItem}
+          resumeTime={activeStream.resumeTime || activeStream.mediaItem?.resumeTime || 0}
+          isLive={activeStream.isLive}
+          channelPlaylist={activeStream.channelPlaylist || []}
+          initialIndex={activeStream.initialIndex || 0}
+          profile={activeProfile}
+          profileId={activeProfile?.id}
+          channelSwitchArrows={uiConfig.channelSwitchArrows}
+          streamStartMode={uiConfig.streamStartMode}
+          onBack={() => setActiveStream(null)}
+        />
+      )}
 
       {showProfilesModal && (
         <ProfilesModal

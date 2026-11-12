@@ -22,7 +22,7 @@ async function fetchWithProxy(targetUrl, options = {}) {
 }
 
 /**
- * Clean clean media title to remove tags like 1080p, [EN], HD, year, etc.
+ * Clean media title to remove tags like 1080p, [EN], HD, year, episode markers, etc.
  */
 export function cleanMediaTitle(rawTitle) {
   if (!rawTitle) return '';
@@ -34,6 +34,9 @@ export function cleanMediaTitle(rawTitle) {
   title = title.replace(/\((19|20)\d{2}\)/g, ' ');
   // Remove common release group markers and quality specs
   title = title.replace(/\b(1080p|720p|4k|2160p|uhd|fhd|hd|h264|h265|x264|x265|hevc|web-dl|webrip|bluray|aac|ac3|5\.1)\b/gi, ' ');
+  // Strip trailing season/episode suffixes like '- S01E02...', 'S1E2...', 'Season 1 Episode 2...'
+  title = title.replace(/[-:]*\s*\bS\d{1,2}\s*E\d{1,2}\b.*$/i, ' ');
+  title = title.replace(/[-:]*\s*\bSeason\s*\d+.*$/i, ' ');
   // Replace dots, underscores, dashes with spaces
   title = title.replace(/[._\-]+/g, ' ');
   // Collapse whitespace
@@ -47,49 +50,61 @@ async function searchSingleLanguage({ title, lang, season, episode }) {
   const cleaned = cleanMediaTitle(title);
   if (!cleaned) return [];
 
-  const parts = [];
-  if (episode !== undefined && episode !== null && episode !== '') {
-    parts.push(`episode-${encodeURIComponent(episode)}`);
-  }
-  parts.push(`query-${encodeURIComponent(cleaned)}`);
-  if (season !== undefined && season !== null && season !== '') {
-    parts.push(`season-${encodeURIComponent(season)}`);
-  }
-  parts.push(`sublanguageid-${lang}`);
+  const queryStr = cleaned.toLowerCase().trim().replace(/['"`]/g, '').replace(/\s+/g, '+');
+  const encodedQuery = encodeURIComponent(queryStr).replace(/%2B/gi, '+');
 
-  const targetUrl = `${OPENSUBTITLES_BASE}/search/${parts.join('/')}`;
+  const executeSearch = async (withEpSeason = true) => {
+    const parts = [];
+    if (withEpSeason && episode !== undefined && episode !== null && episode !== '') {
+      parts.push(`episode-${encodeURIComponent(episode)}`);
+    }
+    parts.push(`query-${encodedQuery}`);
+    if (withEpSeason && season !== undefined && season !== null && season !== '') {
+      parts.push(`season-${encodeURIComponent(season)}`);
+    }
+    parts.push(`sublanguageid-${lang}`);
 
-  try {
-    const res = await fetchWithProxy(targetUrl, {
-      headers: {
-        'User-Agent': USER_AGENT,
-      },
-    });
+    const targetUrl = `${OPENSUBTITLES_BASE}/search/${parts.join('/')}`;
 
-    if (!res.ok) {
-      console.warn(`[Subtitles] API returned status ${res.status} for lang ${lang}`);
+    try {
+      const res = await fetchWithProxy(targetUrl, {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+      });
+
+      if (!res.ok) {
+        console.warn(`[Subtitles] API returned status ${res.status} for lang ${lang}`);
+        return [];
+      }
+
+      const data = await res.json();
+      if (!Array.isArray(data)) return [];
+
+      return data.map((item) => ({
+        id: item.IDSubtitleFile || item.IDSubtitle || item.SubFileName,
+        fileName: item.SubFileName,
+        language: item.LanguageName || (lang === 'per' ? 'Persian' : 'English'),
+        langCode: lang, // 'eng' or 'per'
+        downloadUrl: item.SubDownloadLink,
+        rating: item.SubRating,
+        downloads: item.SubDownloadsCnt,
+        season: item.SeriesSeason,
+        episode: item.SeriesEpisode,
+        movieName: item.MovieName || item.MovieReleaseName,
+      }));
+    } catch (err) {
+      console.error(`[Subtitles] Search failed for ${lang}:`, err);
       return [];
     }
+  };
 
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-
-    return data.map((item) => ({
-      id: item.IDSubtitleFile || item.IDSubtitle || item.SubFileName,
-      fileName: item.SubFileName,
-      language: item.LanguageName || (lang === 'per' ? 'Persian' : 'English'),
-      langCode: lang, // 'eng' or 'per'
-      downloadUrl: item.SubDownloadLink,
-      rating: item.SubRating,
-      downloads: item.SubDownloadsCnt,
-      season: item.SeriesSeason,
-      episode: item.SeriesEpisode,
-      movieName: item.MovieName || item.MovieReleaseName,
-    }));
-  } catch (err) {
-    console.error(`[Subtitles] Search failed for ${lang}:`, err);
-    return [];
+  let results = await executeSearch(true);
+  // If search with season/episode returned no results, try fallback with title query only
+  if ((!results || results.length === 0) && (season !== undefined || episode !== undefined)) {
+    results = await executeSearch(false);
   }
+  return results || [];
 }
 
 /**

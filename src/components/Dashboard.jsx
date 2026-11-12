@@ -301,7 +301,7 @@ function HomeView({ profile, slides, liveFavorites, vodFavorites, seriesFavorite
               const id = item.stream_id || item.series_id || item.id;
               return (
                 <MediaCard
-                  key={`${type}-${id}`}
+                  key={`${type}-${id}-${index}`}
                   item={item}
                   index={index}
                   isFav={isItemFavorite(
@@ -376,7 +376,8 @@ export default function Dashboard({
   profile, 
   userInfo, 
   onOpenProfiles, 
-  onPlayStream 
+  onPlayStream,
+  isActive = true,
 }) {
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'live' | 'vod' | 'series' | 'fav_live' | 'fav_vod' | 'fav_series'
   const [categories, setCategories] = useState([]);
@@ -774,6 +775,7 @@ export default function Dashboard({
 
   // webOS remotes send directional keys; move focus to the nearest visible control/card.
   useEffect(() => {
+    if (!isActive) return;
     const handleDirectionalKeys = (event) => {
       if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       const current = document.activeElement;
@@ -832,7 +834,34 @@ export default function Dashboard({
     };
     window.addEventListener('keydown', handleDirectionalKeys);
     return () => window.removeEventListener('keydown', handleDirectionalKeys);
-  }, []);
+  }, [isActive, activeTab]);
+
+  // webOS Back button / Escape handling for series detail overlay in Dashboard
+  useEffect(() => {
+    if (!isActive) return;
+    const handleBackKey = (event) => {
+      const isBackKey = event.keyCode === 461 || event.key === 'Escape' || (
+        (event.keyCode === 8 || event.key === 'Backspace') &&
+        !['INPUT', 'TEXTAREA'].includes(event.target.tagName)
+      );
+      if (!isBackKey) return;
+
+      if (selectedSeries) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSelectedSeries(null);
+      }
+    };
+    window.addEventListener('keydown', handleBackKey);
+    return () => window.removeEventListener('keydown', handleBackKey);
+  }, [isActive, selectedSeries]);
+
+  // Refresh history items when returning to the dashboard from the player
+  useEffect(() => {
+    if (isActive && activeTab.startsWith('hist_')) {
+      loadHistoryTab(activeTab);
+    }
+  }, [isActive, activeTab, loadHistoryTab]);
 
   // Give the LG remote a deterministic starting point when the dashboard opens.
   useEffect(() => {
@@ -843,7 +872,7 @@ export default function Dashboard({
 
   const playEpisode = async (episode, explicitResumeTime = null) => {
     const ext = episode.container_extension || 'mp4';
-    const seriesId = selectedSeries.series_id || selectedSeries.id;
+    const seriesId = selectedSeries?.series_id || selectedSeries?.id;
     const url = buildStreamUrl(
       profile.serverUrl,
       profile.username,
@@ -862,6 +891,8 @@ export default function Dashboard({
     }
 
     let mediaTracks = normalizeMediaTracks(episode);
+    let allSeriesEpisodes = [];
+
     try {
       const details = await getSeriesInfo(
         profile.serverUrl,
@@ -869,21 +900,61 @@ export default function Dashboard({
         profile.password,
         seriesId
       );
-      const seriesEpisodes = Object.values(details?.episodes || {}).flat();
-      const episodeDetails = seriesEpisodes.find(
+      if (details?.episodes) {
+        allSeriesEpisodes = Object.values(details.episodes).flat();
+      } else if (seriesDetails?.episodes) {
+        allSeriesEpisodes = Object.values(seriesDetails.episodes).flat();
+      }
+      const episodeDetails = allSeriesEpisodes.find(
         (candidate) => String(candidate?.id) === String(episode.id)
       );
       mediaTracks = normalizeMediaTracks(episodeDetails || episode);
     } catch (e) {
       console.warn('Unable to load episode track metadata:', e);
+      if (seriesDetails?.episodes) {
+        allSeriesEpisodes = Object.values(seriesDetails.episodes).flat();
+      }
     }
+
+    // Sort all series episodes sequentially across seasons
+    allSeriesEpisodes.sort((a, b) => {
+      const sA = Number(a.season ?? 1);
+      const sB = Number(b.season ?? 1);
+      if (sA !== sB) return sA - sB;
+      return Number(a.episode_num ?? 1) - Number(b.episode_num ?? 1);
+    });
+
+    const episodePlaylist = allSeriesEpisodes.map((ep) => {
+      const epExt = ep.container_extension || ext || 'mp4';
+      const epUrl = buildStreamUrl(profile.serverUrl, profile.username, profile.password, ep.id, 'series', epExt);
+      return {
+        id: ep.id,
+        stream_id: ep.id,
+        episodeId: ep.id,
+        seriesId,
+        seriesName: selectedSeries?.name || 'Series',
+        season: ep.season,
+        episode_num: ep.episode_num,
+        episodeTitle: ep.title,
+        title: `${selectedSeries?.name || 'Series'} - S${ep.season}E${ep.episode_num}${ep.title ? ': ' + ep.title : ''}`,
+        url: epUrl,
+        cover: ep.info?.movie_image || selectedSeries?.cover || selectedSeries?.stream_icon,
+        container_extension: epExt,
+        isEpisode: true,
+      };
+    });
+
+    const currentIdx = episodePlaylist.findIndex((ep) => String(ep.id) === String(episode.id));
+    const initialIndex = currentIdx >= 0 ? currentIdx : 0;
+
     addToWatchHistory(profile.id, 'series', {
       ...selectedSeries,
       id: seriesId,
       series_id: seriesId,
-      name: selectedSeries.name || selectedSeries.title || 'Series',
-      cover: selectedSeries.cover || selectedSeries.stream_icon,
-      stream_icon: selectedSeries.cover || selectedSeries.stream_icon,
+      seriesId,
+      name: selectedSeries?.name || selectedSeries?.title || 'Series',
+      cover: selectedSeries?.cover || selectedSeries?.stream_icon,
+      stream_icon: selectedSeries?.cover || selectedSeries?.stream_icon,
       season: episode.season,
       episode: episode.episode_num,
       episodeId: episode.id,
@@ -895,14 +966,16 @@ export default function Dashboard({
 
     onPlayStream({
       url,
-      title: `${selectedSeries.name} - S${episode.season}E${episode.episode_num}: ${episode.title || ''}`,
+      title: `${selectedSeries?.name || 'Series'} - S${episode.season}E${episode.episode_num}${episode.title ? ': ' + episode.title : ''}`,
       isLive: false,
       resumeTime,
       mediaTracks,
+      channelPlaylist: episodePlaylist,
+      initialIndex,
       mediaItem: {
         id: episode.id,
         seriesId,
-        title: selectedSeries.name,
+        title: selectedSeries?.name || 'Series',
         type: 'series',
         season: episode.season,
         episode: episode.episode_num,
@@ -1195,7 +1268,7 @@ export default function Dashboard({
 
                     return (
                       <MediaCard
-                        key={id}
+                        key={`${id}-${idx}`}
                         item={item}
                         index={idx}
                         isFav={isFav}

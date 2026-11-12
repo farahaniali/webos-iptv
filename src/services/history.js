@@ -21,7 +21,17 @@ export function getWatchHistory(profileId, category) {
   try {
     const raw = localStorage.getItem(getStorageKey(profileId, category));
     if (!raw) return [];
-    return JSON.parse(raw);
+    const list = JSON.parse(raw);
+    if (category === 'series' && Array.isArray(list)) {
+      const seen = new Set();
+      return list.filter((item) => {
+        const key = String(item.seriesId || item.series_id || item.id);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
+    return list;
   } catch (e) {
     console.warn('[History] Read error:', e);
     return [];
@@ -31,6 +41,7 @@ export function getWatchHistory(profileId, category) {
 /**
  * Add an item to watch history.
  * Deduplicates by unique ID and pushes to front (most recent).
+ * For series: deduplicates by seriesId so there is only ONE entry per series.
  * @param {string} profileId
  * @param {'live'|'vod'|'series'} category
  * @param {object} entry - Must have at least { id, name }. Additional fields preserved.
@@ -56,14 +67,15 @@ export function addToWatchHistory(profileId, category, entry) {
   try {
     const history = getWatchHistory(profileId, category);
 
-    // Remove existing duplicate (same id + same episode for series)
+    // Remove existing duplicate:
+    // For series: deduplicate by seriesId so there is only ONE entry per series
     const uniqueKey = category === 'series'
-      ? `${entry.id}-S${entry.season || 0}E${entry.episode || 0}`
+      ? String(entry.seriesId || entry.series_id || entry.id)
       : String(entry.id);
 
     const filtered = history.filter((h) => {
       const hKey = category === 'series'
-        ? `${h.id}-S${h.season || 0}E${h.episode || 0}`
+        ? String(h.seriesId || h.series_id || h.id)
         : String(h.id);
       return hKey !== uniqueKey;
     });

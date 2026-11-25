@@ -822,96 +822,14 @@ export default function Player({
       }
     } else {
       // Non-HLS stream (MP4/MKV etc.) — native player.
-      // Avoid a second Range request before playback; some IPTV accounts allow only one
-      // connection per stream and return HTTP 509 when the probe and player overlap.
+      // Start playback immediately so user gesture is preserved and stream never hangs waiting on a probe.
       video.volume = 1.0;
       video.muted = false;
+      video.src = activeStreamUrl;
       mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
       if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
-
-      const startPlayback = () => {
-        video.src = activeStreamUrl;
-        video.play().catch(() => setIsPlaying(false));
-      };
-
-      if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
-        probedStreamUrlRef.current = activeStreamUrl;
-        probeMkvEmbeddedTracks(activeStreamUrl).then(async (result) => {
-          if (result) {
-            const mappedSubs = [];
-            for (const attachment of result.attachments || []) {
-              if (!/\.(srt|ass|ssa|vtt)$/i.test(attachment.name || '') && !/text\//i.test(attachment.mime || '')) continue;
-              const extracted = extractAttachmentSubtitle(attachment);
-              if (extracted) {
-                mappedSubs.push({
-                  id: `mkv-attach-${attachment.uid || attachment.name}`,
-                  name: attachment.name,
-                  lang: 'und',
-                  src: extracted.blobUrl,
-                  type: 'blob',
-                  cues: extracted.cues,
-                  kind: 'subtitles',
-                });
-              }
-            }
-            const LANG_FULL_NAMES = {
-              prt: 'Portuguese', por: 'Portuguese', ger: 'German', deu: 'German', spa: 'Spanish',
-              pol: 'Polish', fre: 'French', fra: 'French', rum: 'Romanian', ron: 'Romanian',
-              hrv: 'Croatian', dut: 'Dutch', nld: 'Dutch', ara: 'Arabic', tur: 'Turkish',
-              eng: 'English', ita: 'Italian', rus: 'Russian', per: 'Persian', fas: 'Persian',
-              und: 'Original',
-            };
-            for (const track of result.tracks || []) {
-              if (track.kind !== 'subtitles') continue;
-              const isTextSub = /^S_TEXT\/(UTF8|ASCII|ASS|SSA)$/.test(track.codecId || '');
-              const code = (track.language || 'und').toLowerCase().slice(0, 3);
-              const fullLang = LANG_FULL_NAMES[code] || (code !== 'und' ? code.toUpperCase() : 'Subtitle');
-              mappedSubs.push({
-                id: `mkv-sub-${track.trackNumber}`,
-                name: track.name || `${fullLang} Subtitle`,
-                lang: track.language || 'und',
-                trackNumber: track.trackNumber,
-                codecId: track.codecId,
-                source: 'mkv-embedded',
-                cues: track.cues || null,
-                src: track.blobUrl || null,
-                type: track.blobUrl ? 'blob' : undefined,
-                kind: 'subtitles',
-                isTextSub,
-                unavailable: !isTextSub,
-              });
-            }
-            if (mappedSubs.length > 0) {
-              probedSubtitleTracksRef.current = {
-                url: activeStreamUrl,
-                tracks: mappedSubs,
-              };
-              setSubtitleTracks((current) => {
-                const existing = new Set(current.map((track) => track.id));
-                return [...current, ...mappedSubs.filter((track) => !existing.has(track.id))];
-              });
-            }
-          }
-          // Allow the Range response to close before the media request starts.
-          await new Promise((resolve) => setTimeout(resolve, 250));
-        }).catch((e) => {
-          console.warn('[Player] Pre-play MKV probe failed (non-critical):', e.message);
-        }).finally(startPlayback);
-      } else {
-        startPlayback();
-      }
+      video.play().catch(() => setIsPlaying(false));
     }
-
-    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
-  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
-  const showNextEpisodePopup = Boolean(
-    hasNextEpisode &&
-    duration > 60 &&
-    currentTime > 0 &&
-    remainingSeconds <= 30 &&
-    remainingSeconds > 0 &&
-    !nextEpisodeDismissed
-  );
 
   return () => {
       flushPlaybackProgress();

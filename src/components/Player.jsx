@@ -273,11 +273,11 @@ export default function Player({
       if (cur > 5) {
         savePlaybackProgress(activeProfileId, {
           mediaType: mediaItem?.type || (mediaItem?.season ? 'series' : 'vod'),
-          mediaId: mediaItem?.id || activeTitle,
-          seriesId: mediaItem?.seriesId || mediaItem?.id,
-          season: mediaItem?.season,
-          episode: mediaItem?.episode,
-          episodeId: mediaItem?.episodeId,
+          mediaId: currentChannel?.id ?? mediaItem?.id ?? activeTitle,
+          seriesId: currentChannel?.seriesId || mediaItem?.seriesId || mediaItem?.id,
+          season: currentChannel?.season ?? mediaItem?.season,
+          episode: currentChannel?.episode_num ?? currentChannel?.episode ?? mediaItem?.episode,
+          episodeId: currentChannel?.episodeId ?? currentChannel?.id ?? mediaItem?.episodeId,
           title: activeTitle,
           currentTime: cur,
           duration: dur,
@@ -420,18 +420,7 @@ export default function Player({
 
   // Separate cleanup for banner timeout — only on unmount so channel switches don't cancel it
   useEffect(() => {
-    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
-  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
-  const showNextEpisodePopup = Boolean(
-    hasNextEpisode &&
-    duration > 60 &&
-    currentTime > 0 &&
-    remainingSeconds <= 30 &&
-    remainingSeconds > 0 &&
-    !nextEpisodeDismissed
-  );
-
-  return () => {
+    return () => {
       if (bannerTimeoutRef.current) clearTimeout(bannerTimeoutRef.current);
     };
   }, []);
@@ -473,11 +462,11 @@ export default function Player({
         const dur = videoRef.current.duration || duration || 0;
         savePlaybackProgress(activeProfileId, {
           mediaType: mediaItem?.type || (mediaItem?.season ? 'series' : 'vod'),
-          mediaId: mediaItem?.id || activeTitle,
-          seriesId: mediaItem?.seriesId || mediaItem?.id,
-          season: mediaItem?.season,
-          episode: mediaItem?.episode,
-          episodeId: mediaItem?.episodeId,
+          mediaId: currentChannel?.id ?? mediaItem?.id ?? activeTitle,
+          seriesId: currentChannel?.seriesId || mediaItem?.seriesId || mediaItem?.id,
+          season: currentChannel?.season ?? mediaItem?.season,
+          episode: currentChannel?.episode_num ?? currentChannel?.episode ?? mediaItem?.episode,
+          episodeId: currentChannel?.episodeId ?? currentChannel?.id ?? mediaItem?.episodeId,
           title: activeTitle,
           currentTime: now,
           duration: dur,

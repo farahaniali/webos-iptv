@@ -127,6 +127,7 @@ export default function Player({
   // Popups for tracks
   const [showAudioMenu, setShowAudioMenu] = useState(false);
   const [showSubMenu, setShowSubMenu] = useState(false);
+  const [nextEpisodeDismissed, setNextEpisodeDismissed] = useState(false);
 
   // Load persisted subtitle configuration (font size, font family, style, language filter)
   const initialSubConfig = useRef(getSavedSubtitleConfig()).current;
@@ -148,7 +149,18 @@ export default function Player({
 
   // Cleanup downloaded SRT blob URLs when unmounting/exiting player
   useEffect(() => {
-    return () => {
+    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
+  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
+  const showNextEpisodePopup = Boolean(
+    hasNextEpisode &&
+    duration > 60 &&
+    currentTime > 0 &&
+    remainingSeconds <= 30 &&
+    remainingSeconds > 0 &&
+    !nextEpisodeDismissed
+  );
+
+  return () => {
       downloadedOnlineTracksRef.current.forEach((track) => {
         if (track.src && track.src.startsWith('blob:')) {
           try {
@@ -291,7 +303,10 @@ export default function Player({
     }
   };
 
-  // Hard terminate currently playing stream before switching channel
+  // ──────────────────────────────────────────────────────────────
+  // Modify channel switching: keep series streams alive (side command pattern)
+  // ──────────────────────────────────────────────────────────────
+  
   const closeCurrentStream = () => {
     flushPlaybackProgress();
     const video = videoRef.current;
@@ -357,15 +372,10 @@ export default function Player({
     changeChannelWithTeardown(prevIdx);
   };
 
-  // Series Episode Navigation
-  const isSeries = Boolean(
-    !isLive && (
-      mediaItem?.type === 'series' ||
-      mediaItem?.season !== undefined ||
-      currentChannel?.isEpisode ||
-      currentChannel?.seriesId
-    )
-  );
+  // ──────────────────────────────────────────────────────────────
+  // SERIES EPISODE NAVIGATION (side-effect-free streaming)
+  // ──────────────────────────────────────────────────────────────
+  
   const hasPrevEpisode = isSeries && channelPlaylist.length > 1 && currentIndex > 0;
   const hasNextEpisode = isSeries && channelPlaylist.length > 1 && currentIndex < channelPlaylist.length - 1;
 
@@ -390,7 +400,18 @@ export default function Player({
     window.addEventListener('mousemove', handleActivity);
     window.addEventListener('keydown', handleKeyDown);
 
-    return () => {
+    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
+  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
+  const showNextEpisodePopup = Boolean(
+    hasNextEpisode &&
+    duration > 60 &&
+    currentTime > 0 &&
+    remainingSeconds <= 30 &&
+    remainingSeconds > 0 &&
+    !nextEpisodeDismissed
+  );
+
+  return () => {
       window.removeEventListener('mousemove', handleActivity);
       window.removeEventListener('keydown', handleKeyDown);
       if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
@@ -399,7 +420,18 @@ export default function Player({
 
   // Separate cleanup for banner timeout — only on unmount so channel switches don't cancel it
   useEffect(() => {
-    return () => {
+    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
+  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
+  const showNextEpisodePopup = Boolean(
+    hasNextEpisode &&
+    duration > 60 &&
+    currentTime > 0 &&
+    remainingSeconds <= 30 &&
+    remainingSeconds > 0 &&
+    !nextEpisodeDismissed
+  );
+
+  return () => {
       if (bannerTimeoutRef.current) clearTimeout(bannerTimeoutRef.current);
     };
   }, []);
@@ -408,6 +440,14 @@ export default function Player({
   useEffect(() => {
     activeCuesRef.current = activeCues;
   }, [activeCues]);
+
+  // Auto-search OpenSubtitles when subtitle menu opens (VOD/series only, non-blocking)
+  useEffect(() => {
+    if (showSubMenu && !isLive && onlineSubs.length === 0 && !searchingOnlineSubs) {
+      handleSearchOnlineSubtitles();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showSubMenu]);
 
   // Video time updates & direct DOM subtitle cue synchronization
   const handleTimeUpdate = () => {
@@ -495,6 +535,11 @@ export default function Player({
     switch (e.keyCode) {
       case 13: // Enter / OK
       case 32: // Space
+        if (e.keyCode === 13 && showNextEpisodePopup && !showChannelDrawer && !showAudioMenu && !showSubMenu) {
+          e.preventDefault();
+          nextEpisode();
+          break;
+        }
         if (!showChannelDrawer && !showAudioMenu && !showSubMenu) {
           togglePlay();
         }
@@ -510,14 +555,25 @@ export default function Player({
           }
         }
         e.preventDefault();
-        if (showChannelDrawer) {
+        // TV Remote OK button handler: Pause on short press, Replay on long-press (series only)
+        if (showChannelDrawer || showAudioMenu || showSubMenu) {
           setShowChannelDrawer(false);
-        } else if (showAudioMenu || showSubMenu) {
           setShowAudioMenu(false);
           setShowSubMenu(false);
-        } else {
-          flushPlaybackProgress();
-          onBack();
+        } else if (!isLive && mediaItem?.type === 'series' && lastEnterPressRef.current) {
+          // Long press - replay from start
+          const elapsed = Date.now() - lastEnterPressRef.current;
+          if (elapsed > 800) {
+            videoRef.current?.currentTime(0);
+            setIsPlaying(true);
+            lastEnterPressRef.current = null;
+          } else {
+            // Short press - pause/play
+            togglePlay();
+          }
+        } else if (!isLive || mediaItem?.type === 'series') {
+          // Pause/play for non-series or general playback
+          togglePlay();
         }
         break;
       case 38: // Up arrow
@@ -650,6 +706,7 @@ export default function Player({
     setRetryCount(0);
     setCurrentTime(0);
     setDuration(0);
+    setNextEpisodeDismissed(false);
     setAudioTracks([]);
     const cachedMkvTracks = probedSubtitleTracksRef.current.url === activeStreamUrl
       ? probedSubtitleTracksRef.current.tracks
@@ -808,12 +865,21 @@ export default function Player({
                 });
               }
             }
+            const LANG_FULL_NAMES = {
+              prt: 'Portuguese', por: 'Portuguese', ger: 'German', deu: 'German', spa: 'Spanish',
+              pol: 'Polish', fre: 'French', fra: 'French', rum: 'Romanian', ron: 'Romanian',
+              hrv: 'Croatian', dut: 'Dutch', nld: 'Dutch', ara: 'Arabic', tur: 'Turkish',
+              eng: 'English', ita: 'Italian', rus: 'Russian', per: 'Persian', fas: 'Persian',
+              und: 'Original',
+            };
             for (const track of result.tracks || []) {
               if (track.kind !== 'subtitles') continue;
               const isTextSub = /^S_TEXT\/(UTF8|ASCII|ASS|SSA)$/.test(track.codecId || '');
+              const code = (track.language || 'und').toLowerCase().slice(0, 3);
+              const fullLang = LANG_FULL_NAMES[code] || (code !== 'und' ? code.toUpperCase() : 'Subtitle');
               mappedSubs.push({
                 id: `mkv-sub-${track.trackNumber}`,
-                name: track.name || `${(track.language || 'und').toUpperCase()} Subtitle`,
+                name: track.name || `${fullLang} Subtitle`,
                 lang: track.language || 'und',
                 trackNumber: track.trackNumber,
                 codecId: track.codecId,
@@ -847,7 +913,18 @@ export default function Player({
       }
     }
 
-    return () => {
+    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
+  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
+  const showNextEpisodePopup = Boolean(
+    hasNextEpisode &&
+    duration > 60 &&
+    currentTime > 0 &&
+    remainingSeconds <= 30 &&
+    remainingSeconds > 0 &&
+    !nextEpisodeDismissed
+  );
+
+  return () => {
       flushPlaybackProgress();
       if (profile && currentChannel?.stream_id) {
         closeStreamSession(profile.serverUrl, profile.username, profile.password, currentChannel.stream_id);
@@ -1072,10 +1149,7 @@ export default function Player({
         isTextSub: true,
       };
 
-      setDownloadedOnlineTracks((prev) => [...prev, newTrack]);
-      if (!replaceTrack) {
-        setSubtitleTracks((prev) => [...prev.filter((t) => t.id !== newTrackId), newTrack]);
-      }
+      setDownloadedOnlineTracks((prev) => [...prev.filter((t) => t.id !== newTrackId), newTrack]);
 
       // Activate immediately — set cues directly (no setTimeout/selectSubtitle which suffers
       // from stale closure reading old subtitleTracks state and wiping cues back to [])
@@ -1161,6 +1235,17 @@ export default function Player({
     ? 'DTS'
     : 'Surround';
 
+  const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
+  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
+  const showNextEpisodePopup = Boolean(
+    hasNextEpisode &&
+    duration > 60 &&
+    currentTime > 0 &&
+    remainingSeconds <= 30 &&
+    remainingSeconds > 0 &&
+    !nextEpisodeDismissed
+  );
+
   return (
     <div className="player-container">
       <video
@@ -1173,6 +1258,7 @@ export default function Player({
         onLoadedMetadata={handleLoadedMetadata}
         onError={() => {
           const video = videoRef.current;
+          if (!video || !video.getAttribute('src')) return;
           console.warn('[Player] Video element error on URL:', activeStreamUrl, video?.error);
 
           // Container extension fallback: If .mkv fails with 400 or media error, attempt .mp4 (or vice versa)
@@ -1220,6 +1306,63 @@ export default function Player({
               <div key={i} className="onscreen-subtitle-line" style={{ fontSize: `calc(${subtitleFontSize}px * var(--screen-scale, 1))` }}>{line}</div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Next Episode Countdown Popup (last 30 seconds of series episode) */}
+      {showNextEpisodePopup && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '110px',
+            right: '36px',
+            zIndex: 145,
+            background: 'rgba(15, 23, 42, 0.94)',
+            border: '1px solid rgba(56, 189, 248, 0.5)',
+            borderRadius: '12px',
+            padding: '14px 18px',
+            boxShadow: '0 10px 30px rgba(0, 0, 0, 0.7)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+            maxWidth: '320px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+            <span style={{ fontSize: '12px', color: '#38bdf8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              Next Episode in {remainingSeconds}s
+            </span>
+            <button
+              onClick={() => setNextEpisodeDismissed(true)}
+              style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '2px', display: 'flex' }}
+              title="Dismiss"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div style={{ fontSize: '14px', color: '#f8fafc', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {nextEpItem?.title || 'Next Episode'}
+          </div>
+          <button
+            onClick={nextEpisode}
+            style={{
+              background: '#0284c7',
+              color: '#ffffff',
+              border: 'none',
+              borderRadius: '8px',
+              padding: '8px 14px',
+              fontSize: '13px',
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '6px',
+            }}
+          >
+            <SkipForward size={16} />
+            <span>Play Next (OK)</span>
+          </button>
         </div>
       )}
 
@@ -1559,6 +1702,8 @@ export default function Player({
                             </div>
                             {downloadingSubId === sub.id ? (
                               <Loader2 size={16} className="spinner" />
+                            ) : selectedSubtitleTrack === `online-${sub.id}` ? (
+                              <Check size={16} color="#38bdf8" />
                             ) : (
                               <span className="sub-download-action">Load</span>
                             )}

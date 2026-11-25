@@ -840,10 +840,17 @@ export default function Dashboard({
   useEffect(() => {
     if (!isActive) return;
     const handleBackKey = (event) => {
-      const isBackKey = event.keyCode === 461 || event.key === 'Escape' || (
-        (event.keyCode === 8 || event.key === 'Backspace') &&
-        !['INPUT', 'TEXTAREA'].includes(event.target.tagName)
-      );
+      const isBackKey =
+        event.keyCode === 461 ||
+        event.key === 'Escape' ||
+        event.key === 'XF86Back' ||
+        event.key === 'GoBack' ||
+        event.key === 'BrowserBack' ||
+        event.keyCode === 27 ||
+        (
+          (event.keyCode === 8 || event.key === 'Backspace') &&
+          !['INPUT', 'TEXTAREA'].includes(event.target?.tagName)
+        );
       if (!isBackKey) return;
 
       if (selectedSeries) {
@@ -852,8 +859,8 @@ export default function Dashboard({
         setSelectedSeries(null);
       }
     };
-    window.addEventListener('keydown', handleBackKey);
-    return () => window.removeEventListener('keydown', handleBackKey);
+    window.addEventListener('keydown', handleBackKey, true);
+    return () => window.removeEventListener('keydown', handleBackKey, true);
   }, [isActive, selectedSeries]);
 
   // Refresh history items when returning to the dashboard from the player

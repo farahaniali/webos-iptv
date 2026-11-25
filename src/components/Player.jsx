@@ -521,6 +521,63 @@ export default function Player({
     setDuration(videoRef.current.duration || 0);
     inspectNativeTracks();
     performResumeSeek();
+
+    if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
+      probedStreamUrlRef.current = activeStreamUrl;
+      probeMkvEmbeddedTracks(activeStreamUrl).then((result) => {
+        if (!result) return;
+        const LANG_FULL_NAMES = {
+          prt: 'Portuguese', por: 'Portuguese', ger: 'German', deu: 'German', spa: 'Spanish',
+          pol: 'Polish', fre: 'French', fra: 'French', rum: 'Romanian', ron: 'Romanian',
+          hrv: 'Croatian', dut: 'Dutch', nld: 'Dutch', ara: 'Arabic', tur: 'Turkish',
+          eng: 'English', ita: 'Italian', rus: 'Russian', per: 'Persian', fas: 'Persian',
+          und: 'Original',
+        };
+        const mappedSubs = [];
+        for (const attachment of result.attachments || []) {
+          if (!/\.(srt|ass|ssa|vtt)$/i.test(attachment.name || '') && !/text\//i.test(attachment.mime || '')) continue;
+          const extracted = extractAttachmentSubtitle(attachment);
+          if (extracted) {
+            mappedSubs.push({
+              id: `mkv-attach-${attachment.uid || attachment.name}`,
+              name: attachment.name,
+              lang: 'und',
+              src: extracted.blobUrl,
+              type: 'blob',
+              cues: extracted.cues,
+              kind: 'subtitles',
+            });
+          }
+        }
+        for (const track of result.tracks || []) {
+          if (track.kind !== 'subtitles') continue;
+          const isTextSub = /^S_TEXT\/(UTF8|ASCII|ASS|SSA)$/.test(track.codecId || '');
+          const code = (track.language || 'und').toLowerCase().slice(0, 3);
+          const fullLang = LANG_FULL_NAMES[code] || (code !== 'und' ? code.toUpperCase() : 'Subtitle');
+          mappedSubs.push({
+            id: `mkv-sub-${track.trackNumber}`,
+            name: track.name || `${fullLang} Subtitle`,
+            lang: track.language || 'und',
+            trackNumber: track.trackNumber,
+            codecId: track.codecId,
+            source: 'mkv-embedded',
+            cues: track.cues || null,
+            src: track.blobUrl || null,
+            type: track.blobUrl ? 'blob' : undefined,
+            kind: 'subtitles',
+            isTextSub,
+            unavailable: !isTextSub,
+          });
+        }
+        if (mappedSubs.length > 0) {
+          setSubtitleTracks((current) => {
+            const existing = new Set(current.map((t) => t.id));
+            const added = mappedSubs.filter((t) => !existing.has(t.id));
+            return added.length > 0 ? [...current, ...added] : current;
+          });
+        }
+      }).catch(() => {});
+    }
   };
 
   // Remote controls & keyboard navigation

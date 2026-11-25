@@ -608,25 +608,13 @@ export default function Player({
           }
         }
         e.preventDefault();
-        // TV Remote OK button handler: Pause on short press, Replay on long-press (series only)
         if (showChannelDrawer || showAudioMenu || showSubMenu) {
           setShowChannelDrawer(false);
           setShowAudioMenu(false);
           setShowSubMenu(false);
-        } else if (!isLive && mediaItem?.type === 'series' && lastEnterPressRef.current) {
-          // Long press - replay from start
-          const elapsed = Date.now() - lastEnterPressRef.current;
-          if (elapsed > 800) {
-            videoRef.current?.currentTime(0);
-            setIsPlaying(true);
-            lastEnterPressRef.current = null;
-          } else {
-            // Short press - pause/play
-            togglePlay();
-          }
-        } else if (!isLive || mediaItem?.type === 'series') {
-          // Pause/play for non-series or general playback
-          togglePlay();
+        } else {
+          flushPlaybackProgress();
+          onBack();
         }
         break;
       case 38: // Up arrow
@@ -1655,7 +1643,6 @@ export default function Player({
                       </div>
                       {onlineSubs
                         .filter((s) => selectedLanguageFilter === 'all' || s.langCode === selectedLanguageFilter)
-                        .slice(0, 15)
                         .map((sub, index) => (
                           <button
                             key={`${sub.id}-${index}`}

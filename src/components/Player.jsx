@@ -375,7 +375,14 @@ export default function Player({
   // ──────────────────────────────────────────────────────────────
   // SERIES EPISODE NAVIGATION (side-effect-free streaming)
   // ──────────────────────────────────────────────────────────────
-  
+  const isSeries = Boolean(
+    !isLive && (
+      mediaItem?.type === 'series' ||
+      mediaItem?.season !== undefined ||
+      currentChannel?.isEpisode ||
+      currentChannel?.seriesId
+    )
+  );
   const hasPrevEpisode = isSeries && channelPlaylist.length > 1 && currentIndex > 0;
   const hasNextEpisode = isSeries && channelPlaylist.length > 1 && currentIndex < channelPlaylist.length - 1;
 

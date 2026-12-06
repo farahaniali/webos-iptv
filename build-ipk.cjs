@@ -66,8 +66,10 @@ fs.writeFileSync(debBinary, '2.0\n');
 const dataTar = path.join(tmpDir, 'data.tar.gz');
 const controlTar = path.join(tmpDir, 'control.tar.gz');
 
-execSync(`tar czf "${dataTar}" -C "${path.join(tmpDir, 'data')}" .`);
-execSync(`tar czf "${controlTar}" -C "${controlDir}" .`);
+// Use RELATIVE output paths with cwd set to tmpDir: Windows bsdtar interprets
+// a "C:" prefix in file arguments as a remote-host spec and fails otherwise.
+execSync('tar czf data.tar.gz -C "data" .', { cwd: tmpDir });
+execSync('tar czf control.tar.gz -C "control" .', { cwd: tmpDir });
 
 // Build AR archive manually
 function arHeader(name, size) {

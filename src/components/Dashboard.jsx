@@ -478,19 +478,6 @@ export default function Dashboard({
     }
   }, [profile]);
 
-  // Load categories and initial stream list when active tab or profile changes
-  useEffect(() => {
-    if (activeTab === 'home') {
-      loadHome();
-    } else if (activeTab.startsWith('fav_')) {
-      loadFavoritesTab(activeTab);
-    } else if (activeTab.startsWith('hist_')) {
-      loadHistoryTab(activeTab);
-    } else {
-      loadCategories(activeTab, false);
-    }
-  }, [activeTab, profile.id, loadHome]);
-
   const loadFavoritesTab = useCallback((tab) => {
     setLoading(true);
     const type = tab.slice(4); // 'live' | 'vod' | 'series'
@@ -609,6 +596,21 @@ export default function Dashboard({
       setLoading(false);
     }
   }, [profile]);
+
+  // Load categories and initial stream list when active tab or profile changes.
+  // Declared AFTER all loader callbacks so every function it calls can be listed
+  // in the dependency array (no stale closures, no TDZ issues).
+  useEffect(() => {
+    if (activeTab === 'home') {
+      loadHome();
+    } else if (activeTab.startsWith('fav_')) {
+      loadFavoritesTab(activeTab);
+    } else if (activeTab.startsWith('hist_')) {
+      loadHistoryTab(activeTab);
+    } else {
+      loadCategories(activeTab, false);
+    }
+  }, [activeTab, profile.id, loadHome, loadFavoritesTab, loadHistoryTab, loadCategories]);
 
   // Manual Refresh Button Handler
   const handleManualRefresh = async () => {
@@ -1168,8 +1170,10 @@ export default function Dashboard({
                 type="button"
                 className="search-clear-btn"
                 onClick={() => {
+                  if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                   setSearchInput('');
-                  setDebouncedSearch('');
+                  setSearchQuery('');
+                  setDisplayLimit(60);
                 }}
                 title="Clear all text"
               >

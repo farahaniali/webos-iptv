@@ -39,11 +39,17 @@ export default function App() {
   // Global Back button handler — intercept webOS Back key to navigate within the app
   useEffect(() => {
     const handleBackKey = (e) => {
-      // 461 = webOS Back, 27 = Escape, 8 = Backspace
-      if (e.keyCode !== 461 && e.keyCode !== 27 && e.keyCode !== 8) return;
+      // Prefer standard e.key names; keyCode 461 is kept because webOS Back has no standard key name.
+      const isBack =
+        e.keyCode === 461 || // webOS Back button (numeric only — no e.key equivalent on LG)
+        e.key === 'Escape' ||
+        e.key === 'Backspace' ||
+        e.key === 'XF86Back' ||
+        e.key === 'GoBack';
+      if (!isBack) return;
 
-      // If user is currently typing in an input or textarea, Backspace (8) should delete characters normally!
-      if (e.keyCode === 8) {
+      // If user is currently typing in an input or textarea, Backspace should delete characters normally!
+      if (e.key === 'Backspace' || e.keyCode === 8) {
         const activeTag = document.activeElement?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable) {
           return; // Let normal backspace deletion happen

@@ -25,13 +25,8 @@ const config = {
    */
   streamStartMode: 'fast',
 
-  // ── Font & Typography ───────────────────────────────────────────────────────
-
-  /** Base font family applied to the whole app */
-  fontFamily: "'Segoe UI', Arial, sans-serif",
-
-  /** Base font size (px) for general body text */
-  baseFontSize: 16,
+  // Note: Font family / size live in the in-app Appearance settings (uiConfig in App.jsx,
+  // persisted under the UI_CONFIG_STORAGE_KEY localStorage key) — not here.
 
   // ── Controls ────────────────────────────────────────────────────────────────
 

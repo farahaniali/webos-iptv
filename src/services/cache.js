@@ -5,7 +5,30 @@
  */
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+// L1 memory cache cap — keeps RAM bounded within a session even with huge playlists
+// and many profile switches (L2/localStorage trims to 20 via cleanExpiredCache).
+const MAX_MEMORY_ENTRIES = 25;
 const memoryCache = new Map();
+
+/**
+ * Keep the L1 memory cache bounded:
+ * 1. Drop entries past the 24h expiration.
+ * 2. If still over the cap, evict the oldest entries (by timestamp) first.
+ */
+function pruneMemoryCache() {
+  const now = Date.now();
+  for (const [k, entry] of memoryCache) {
+    if (now - (entry.timestamp || 0) > ONE_DAY_MS) {
+      memoryCache.delete(k);
+    }
+  }
+
+  if (memoryCache.size > MAX_MEMORY_ENTRIES) {
+    const entries = [...memoryCache.entries()].sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0));
+    const toRemove = entries.slice(0, entries.length - MAX_MEMORY_ENTRIES);
+    toRemove.forEach(([k]) => memoryCache.delete(k));
+  }
+}
 
 /**
  * Remove cached items older than 24 hours to ensure TV storage is never filled up.
@@ -90,6 +113,7 @@ export function setCachedData(key, data) {
   const timestamp = Date.now();
   // Always update L1 fast memory cache
   memoryCache.set(key, { timestamp, data });
+  pruneMemoryCache();
 
   // Store in LocalStorage asynchronously or compacted
   try {
@@ -106,12 +130,14 @@ export function setCachedData(key, data) {
 }
 
 export function clearProfileCache(profileId) {
-  // Clear memory cache keys
+  // Clear memory cache keys for this profile
   for (const k of memoryCache.keys()) {
     if (k.startsWith(`${profileId}_`)) {
       memoryCache.delete(k);
     }
   }
+  // Re-bounded prune so leftover entries from other profiles can't grow unbounded
+  pruneMemoryCache();
 
   // Clear LocalStorage keys
   try {

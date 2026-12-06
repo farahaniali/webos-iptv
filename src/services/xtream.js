@@ -47,14 +47,52 @@ async function fetchWithCorsHandling(targetUrl) {
 }
 
 /**
+ * Build a player_api.php URL for the given action params.
+ * Single source of truth for URL assembly — all API calls go through apiCall().
+ */
+function buildApiUrl(serverUrl, username, password, params = {}) {
+  const base = normalizeUrl(serverUrl);
+  const query = new URLSearchParams({ username, password, ...params });
+  return `${base}/player_api.php?${query.toString()}`;
+}
+
+/**
+ * Perform an authenticated Xtream player_api call and return parsed JSON.
+ */
+async function apiCall(serverUrl, username, password, params = {}) {
+  return fetchWithCorsHandling(buildApiUrl(serverUrl, username, password, params));
+}
+
+/**
+ * Derive a display filename from a subtitle URL (e.g. "Movie.2024.1080p.eng.srt").
+ * Returns '' when the URL carries no usable filename so callers can fall back.
+ */
+export function subtitleNameFromUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  try {
+    const clean = url.split('?')[0].split('#')[0];
+    const segments = clean.split('/').filter(Boolean);
+    const last = segments[segments.length - 1] || '';
+    let name = '';
+    try {
+      name = decodeURIComponent(last);
+    } catch {
+      name = last;
+    }
+    // Only accept something that looks like a real filename (has an extension)
+    if (!name || !/\.[a-z0-9]{2,5}$/i.test(name)) return '';
+    return name;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Authenticates user credentials with Xtream Codes API
  */
 export async function authenticate(serverUrl, username, password) {
-  const base = normalizeUrl(serverUrl);
-  const target = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
-  
-  const data = await fetchWithCorsHandling(target);
-  
+  const data = await apiCall(serverUrl, username, password);
+
   if (data?.user_info && (data.user_info.auth === 1 || data.user_info.status === 'Active')) {
     return data;
   } else {
@@ -67,52 +105,41 @@ export async function authenticate(serverUrl, username, password) {
  * Fetch Categories
  */
 export async function getLiveCategories(serverUrl, username, password) {
-  const base = normalizeUrl(serverUrl);
-  const url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_live_categories`;
-  return await fetchWithCorsHandling(url);
+  return apiCall(serverUrl, username, password, { action: 'get_live_categories' });
 }
 
 export async function getVodCategories(serverUrl, username, password) {
-  const base = normalizeUrl(serverUrl);
-  const url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_vod_categories`;
-  return await fetchWithCorsHandling(url);
+  return apiCall(serverUrl, username, password, { action: 'get_vod_categories' });
 }
 
 export async function getSeriesCategories(serverUrl, username, password) {
-  const base = normalizeUrl(serverUrl);
-  const url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_series_categories`;
-  return await fetchWithCorsHandling(url);
+  return apiCall(serverUrl, username, password, { action: 'get_series_categories' });
 }
 
 /**
  * Fetch Streams / Items by Category
  */
 export async function getLiveStreams(serverUrl, username, password, categoryId = '') {
-  const base = normalizeUrl(serverUrl);
-  let url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_live_streams`;
-  if (categoryId) url += `&category_id=${categoryId}`;
-  return await fetchWithCorsHandling(url);
+  const params = { action: 'get_live_streams' };
+  if (categoryId) params.category_id = categoryId;
+  return apiCall(serverUrl, username, password, params);
 }
 
 export async function getVodStreams(serverUrl, username, password, categoryId = '') {
-  const base = normalizeUrl(serverUrl);
-  let url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_vod_streams`;
-  if (categoryId) url += `&category_id=${categoryId}`;
-  return await fetchWithCorsHandling(url);
+  const params = { action: 'get_vod_streams' };
+  if (categoryId) params.category_id = categoryId;
+  return apiCall(serverUrl, username, password, params);
 }
 
 export async function getSeriesStreams(serverUrl, username, password, categoryId = '') {
-  const base = normalizeUrl(serverUrl);
-  let url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_series`;
-  if (categoryId) url += `&category_id=${categoryId}`;
-  return await fetchWithCorsHandling(url);
+  const params = { action: 'get_series' };
+  if (categoryId) params.category_id = categoryId;
+  return apiCall(serverUrl, username, password, params);
 }
 
 export async function getVodInfo(serverUrl, username, password, vodId) {
-  const base = normalizeUrl(serverUrl);
-  const url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_vod_info&vod_id=${vodId}`;
   try {
-    return await fetchWithCorsHandling(url);
+    return await apiCall(serverUrl, username, password, { action: 'get_vod_info', vod_id: String(vodId) });
   } catch (e) {
     console.warn('Failed to get vod info:', e);
     return null;
@@ -120,16 +147,14 @@ export async function getVodInfo(serverUrl, username, password, vodId) {
 }
 
 export async function getEpisodeInfo(serverUrl, username, password, episodeId) {
-  const base = normalizeUrl(serverUrl);
-  const params = new URLSearchParams({
-    username,
-    password,
-    action: 'get_vod_info',
-    id: String(episodeId),
-  });
-  const url = `${base}/player_api.php?${params.toString()}`;
+  // Xtream panels expect the episode's stream id under `vod_id` (episodes are VOD entries).
+  // `id` is kept as well for non-standard panels that only read that parameter.
   try {
-    return await fetchWithCorsHandling(url);
+    return await apiCall(serverUrl, username, password, {
+      action: 'get_vod_info',
+      vod_id: String(episodeId),
+      id: String(episodeId),
+    });
   } catch (e) {
     console.warn('Failed to get episode info:', e);
     return null;
@@ -220,14 +245,15 @@ export function normalizeMediaTracks(data) {
         if (!s) return;
         if (typeof s === 'string') {
           if (/^https?:|\.srt|\.vtt/i.test(s)) {
-            addSub({ id: `sub-url-${idx}`, name: `Subtitle ${idx + 1}`, lang: 'und', src: s, kind: 'subtitles' });
+            addSub({ id: `sub-url-${idx}`, name: subtitleNameFromUrl(s) || `Subtitle ${idx + 1}`, lang: 'und', src: s, kind: 'subtitles' });
           } else {
             addSub({ id: `sub-lang-${idx}`, name: `${s.toUpperCase()} Subtitle`, lang: s.toLowerCase().slice(0, 3), kind: 'subtitles' });
           }
         } else if (typeof s === 'object') {
           const subUrl = s.src || s.url || s.file || s.subtitle_url || s.subtitleUrl || s.subtitle;
           const lang = (s.tags?.language || s.language || s.lang || '').toLowerCase().slice(0, 3);
-          const name = s.tags?.title || s.label || s.name || s.title || (lang ? `${lang.toUpperCase()} Subtitle` : `Subtitle ${idx + 1}`);
+          // Prefer a real title, then the filename from the subtitle URL, then language as last resort
+          const name = s.tags?.title || s.label || s.name || s.title || subtitleNameFromUrl(subUrl) || (lang ? `${lang.toUpperCase()} Subtitle` : `Subtitle ${idx + 1}`);
           addSub({
             id: `sub-${idx}`,
             name,
@@ -246,7 +272,7 @@ export function normalizeMediaTracks(data) {
         const lang = (source.subtitle_language || source.language || 'und').toLowerCase().slice(0, 3);
         addSub({
           id: 'sub-direct-0',
-          name: source.subtitle_name || (lang ? `${lang.toUpperCase()} Subtitle` : 'Subtitle'),
+          name: source.subtitle_name || subtitleNameFromUrl(url) || (lang ? `${lang.toUpperCase()} Subtitle` : 'Subtitle'),
           lang,
           src: url,
           kind: 'subtitles',
@@ -259,9 +285,7 @@ export function normalizeMediaTracks(data) {
 }
 
 export async function getSeriesInfo(serverUrl, username, password, seriesId) {
-  const base = normalizeUrl(serverUrl);
-  const url = `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=get_series_info&series_id=${seriesId}`;
-  return await fetchWithCorsHandling(url);
+  return apiCall(serverUrl, username, password, { action: 'get_series_info', series_id: String(seriesId) });
 }
 
 /**
@@ -269,12 +293,11 @@ export async function getSeriesInfo(serverUrl, username, password, seriesId) {
  */
 export async function closeStreamSession(serverUrl, username, password, streamId) {
   if (!serverUrl || !username || !password) return;
-  const base = normalizeUrl(serverUrl);
 
   // Send non-blocking close signals across standard Xtream API endpoints
   const endpoints = [
-    `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=stop_stream&stream_id=${encodeURIComponent(streamId || '')}`,
-    `${base}/player_api.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&action=close_stream&stream_id=${encodeURIComponent(streamId || '')}`
+    buildApiUrl(serverUrl, username, password, { action: 'stop_stream', stream_id: streamId || '' }),
+    buildApiUrl(serverUrl, username, password, { action: 'close_stream', stream_id: streamId || '' })
   ];
 
   for (const target of endpoints) {

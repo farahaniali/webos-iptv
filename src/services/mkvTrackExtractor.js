@@ -9,6 +9,7 @@
  */
 
 import { parseSRTCues } from './subtitles.js';
+import { subtitleNameFromUrl } from './xtream.js';
 
 // ──────────────────────────────────────────────────────────────
 // Matroska EBML element IDs (exact spec values, unsigned 32-bit)
@@ -670,7 +671,7 @@ export function extractTracksFromXtreamApi(vodInfo) {
         if (/^https?:|\.srt|\.vtt/i.test(s)) {
           result.subtitles.push({
             id: `xtream-sub-url-${idx}`,
-            name: `Subtitle ${idx + 1}`,
+            name: subtitleNameFromUrl(s) || `Subtitle ${idx + 1}`,
             lang: 'und',
             src: s,
             kind: 'subtitles',
@@ -685,7 +686,8 @@ export function extractTracksFromXtreamApi(vodInfo) {
         }
       } else if (typeof s === 'object' && s) {
         const lang = (s.tags?.language || s.language || s.lang || '').toLowerCase().slice(0, 3);
-        const name = s.tags?.title || s.title || s.name || (lang ? `${lang.toUpperCase()} Subtitle` : `Subtitle ${idx + 1}`);
+        // Prefer real title, then filename from the subtitle URL, then language as last resort
+        const name = s.tags?.title || s.title || s.name || subtitleNameFromUrl(s.url || s.src) || (lang ? `${lang.toUpperCase()} Subtitle` : `Subtitle ${idx + 1}`);
         result.subtitles.push({
           id: `xtream-sub-${s.index ?? idx}`,
           name,
@@ -702,7 +704,7 @@ export function extractTracksFromXtreamApi(vodInfo) {
     const subUrl = info.subtitle_url || info.external_subtitle || info.suburl;
     result.subtitles.push({
       id: 'xtream-sub-0',
-      name: info.subtitle_name || 'External Subtitle',
+      name: info.subtitle_name || subtitleNameFromUrl(subUrl) || 'External Subtitle',
       lang: info.subtitle_language || 'eng',
       src: subUrl,
       kind: 'subtitles',

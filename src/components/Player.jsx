@@ -149,18 +149,7 @@ export default function Player({
 
   // Cleanup downloaded SRT blob URLs when unmounting/exiting player
   useEffect(() => {
-    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
-  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
-  const showNextEpisodePopup = Boolean(
-    hasNextEpisode &&
-    duration > 60 &&
-    currentTime > 0 &&
-    remainingSeconds <= 30 &&
-    remainingSeconds > 0 &&
-    !nextEpisodeDismissed
-  );
-
-  return () => {
+    return () => {
       downloadedOnlineTracksRef.current.forEach((track) => {
         if (track.src && track.src.startsWith('blob:')) {
           try {
@@ -242,6 +231,10 @@ export default function Player({
   const [isRetrying, setIsRetrying] = useState(false);
   const retryTimeoutRef = useRef(null);
   const retryDebounceRef = useRef(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const autoRetryRef = useRef(0);
+  const pendingRetryRef = useRef(false);
+  const lastStreamUrlRef = useRef(null);
 
   const resetControlsTimeout = () => {
     setShowControls(true);
@@ -407,18 +400,7 @@ export default function Player({
     window.addEventListener('mousemove', handleActivity);
     window.addEventListener('keydown', handleKeyDown);
 
-    const nextEpItem = hasNextEpisode ? channelPlaylist[currentIndex + 1] : null;
-  const remainingSeconds = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 0;
-  const showNextEpisodePopup = Boolean(
-    hasNextEpisode &&
-    duration > 60 &&
-    currentTime > 0 &&
-    remainingSeconds <= 30 &&
-    remainingSeconds > 0 &&
-    !nextEpisodeDismissed
-  );
-
-  return () => {
+    return () => {
       window.removeEventListener('mousemove', handleActivity);
       window.removeEventListener('keydown', handleKeyDown);
       if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
@@ -507,7 +489,15 @@ export default function Player({
       setSubtitleTracks((current) => {
         const nativeMapped = nativeSubs.map((track) => ({ ...track, id: `native-${track.id}`, nativeId: track.id }));
         const existingIds = new Set(current.map(t => t.id));
-        const newNative = nativeMapped.filter(t => !existingIds.has(t.id));
+        // Dedupe by label as well: <track> elements we render ourselves (external +
+        // downloaded online subtitles) also show up here as native text tracks. Without
+        // this, selecting an online subtitle appended a duplicate entry to the list.
+        const existingNames = new Set([
+          ...current.map(t => t.name),
+          ...externalSubtitleTracks.map(t => t.name),
+          ...downloadedOnlineTracksRef.current.map(t => t.name),
+        ].filter(Boolean));
+        const newNative = nativeMapped.filter(t => !existingIds.has(t.id) && !existingNames.has(t.name));
         return newNative.length > 0 ? [...current, ...newNative] : current;
       });
       if (activeSubIndex >= 0) {
@@ -516,68 +506,74 @@ export default function Player({
     }
   };
 
+  // Apply MKV probe results (embedded subtitle attachments/tracks) to the subtitle list.
+  // Returns the mapped track list so callers can cache it for reuse. The probe itself
+  // now runs BEFORE the stream connects (see the playback effect) so single-connection
+  // IPTV servers never see two concurrent connections.
+  const applyMkvProbeResults = (result) => {
+    if (!result) return [];
+    const LANG_FULL_NAMES = {
+      prt: 'Portuguese', por: 'Portuguese', ger: 'German', deu: 'German', spa: 'Spanish',
+      pol: 'Polish', fre: 'French', fra: 'French', rum: 'Romanian', ron: 'Romanian',
+      hrv: 'Croatian', dut: 'Dutch', nld: 'Dutch', ara: 'Arabic', tur: 'Turkish',
+      eng: 'English', ita: 'Italian', rus: 'Russian', per: 'Persian', fas: 'Persian',
+      und: 'Original',
+    };
+    const mappedSubs = [];
+    for (const attachment of result.attachments || []) {
+      if (!/\.(srt|ass|ssa|vtt)$/i.test(attachment.name || '') && !/text\//i.test(attachment.mime || '')) continue;
+      const extracted = extractAttachmentSubtitle(attachment);
+      if (extracted) {
+        mappedSubs.push({
+          id: `mkv-attach-${attachment.uid || attachment.name}`,
+          name: attachment.name,
+          lang: 'und',
+          src: extracted.blobUrl,
+          type: 'blob',
+          cues: extracted.cues,
+          kind: 'subtitles',
+        });
+      }
+    }
+    for (const track of result.tracks || []) {
+      if (track.kind !== 'subtitles') continue;
+      const isTextSub = /^S_TEXT\/(UTF8|ASCII|ASS|SSA)$/.test(track.codecId || '');
+      const code = (track.language || 'und').toLowerCase().slice(0, 3);
+      const fullLang = LANG_FULL_NAMES[code] || (code !== 'und' ? code.toUpperCase() : 'Subtitle');
+      mappedSubs.push({
+        id: `mkv-sub-${track.trackNumber}`,
+        name: track.name || `${fullLang} Subtitle`,
+        lang: track.language || 'und',
+        trackNumber: track.trackNumber,
+        codecId: track.codecId,
+        source: 'mkv-embedded',
+        cues: track.cues || null,
+        src: track.blobUrl || null,
+        type: track.blobUrl ? 'blob' : undefined,
+        kind: 'subtitles',
+        isTextSub,
+        unavailable: !isTextSub,
+      });
+    }
+    if (mappedSubs.length > 0) {
+      setSubtitleTracks((current) => {
+        const existing = new Set(current.map((t) => t.id));
+        const added = mappedSubs.filter((t) => !existing.has(t.id));
+        return added.length > 0 ? [...current, ...added] : current;
+      });
+    }
+    return mappedSubs;
+  };
+
   const handleLoadedMetadata = () => {
     if (!videoRef.current) return;
     setDuration(videoRef.current.duration || 0);
     inspectNativeTracks();
     performResumeSeek();
-
-    if (!isLive && !activeStreamUrl.includes('.m3u8') && probedStreamUrlRef.current !== activeStreamUrl) {
-      probedStreamUrlRef.current = activeStreamUrl;
-      probeMkvEmbeddedTracks(activeStreamUrl).then((result) => {
-        if (!result) return;
-        const LANG_FULL_NAMES = {
-          prt: 'Portuguese', por: 'Portuguese', ger: 'German', deu: 'German', spa: 'Spanish',
-          pol: 'Polish', fre: 'French', fra: 'French', rum: 'Romanian', ron: 'Romanian',
-          hrv: 'Croatian', dut: 'Dutch', nld: 'Dutch', ara: 'Arabic', tur: 'Turkish',
-          eng: 'English', ita: 'Italian', rus: 'Russian', per: 'Persian', fas: 'Persian',
-          und: 'Original',
-        };
-        const mappedSubs = [];
-        for (const attachment of result.attachments || []) {
-          if (!/\.(srt|ass|ssa|vtt)$/i.test(attachment.name || '') && !/text\//i.test(attachment.mime || '')) continue;
-          const extracted = extractAttachmentSubtitle(attachment);
-          if (extracted) {
-            mappedSubs.push({
-              id: `mkv-attach-${attachment.uid || attachment.name}`,
-              name: attachment.name,
-              lang: 'und',
-              src: extracted.blobUrl,
-              type: 'blob',
-              cues: extracted.cues,
-              kind: 'subtitles',
-            });
-          }
-        }
-        for (const track of result.tracks || []) {
-          if (track.kind !== 'subtitles') continue;
-          const isTextSub = /^S_TEXT\/(UTF8|ASCII|ASS|SSA)$/.test(track.codecId || '');
-          const code = (track.language || 'und').toLowerCase().slice(0, 3);
-          const fullLang = LANG_FULL_NAMES[code] || (code !== 'und' ? code.toUpperCase() : 'Subtitle');
-          mappedSubs.push({
-            id: `mkv-sub-${track.trackNumber}`,
-            name: track.name || `${fullLang} Subtitle`,
-            lang: track.language || 'und',
-            trackNumber: track.trackNumber,
-            codecId: track.codecId,
-            source: 'mkv-embedded',
-            cues: track.cues || null,
-            src: track.blobUrl || null,
-            type: track.blobUrl ? 'blob' : undefined,
-            kind: 'subtitles',
-            isTextSub,
-            unavailable: !isTextSub,
-          });
-        }
-        if (mappedSubs.length > 0) {
-          setSubtitleTracks((current) => {
-            const existing = new Set(current.map((t) => t.id));
-            const added = mappedSubs.filter((t) => !existing.has(t.id));
-            return added.length > 0 ? [...current, ...added] : current;
-          });
-        }
-      }).catch(() => {});
-    }
+    // NOTE: MKV header probing intentionally does NOT run here — the <video> element
+    // is already streaming, and a second concurrent connection gets rejected by
+    // single-connection IPTV servers ("Failed to play stream" ~1 in 2 opens).
+    // The probe now runs BEFORE the stream connects, in the playback effect below.
   };
 
   // Remote controls & keyboard navigation
@@ -719,6 +715,7 @@ export default function Player({
     if (!activeStreamUrl || !videoRef.current) return;
 
     const video = videoRef.current;
+    let streamStartCancelled = false;
     const sameSubtitleStream = subtitleStreamUrlRef.current === activeStreamUrl;
     subtitleStreamUrlRef.current = activeStreamUrl;
 
@@ -742,9 +739,19 @@ export default function Player({
       retryTimeoutRef.current = null;
     }
 
+    // A genuinely new stream (not an auto-retry re-run): reset the auto-retry
+    // counter. During an auto-retry we KEEP the "Reconnecting" overlay visible
+    // so the user sees something is happening instead of a frozen screen.
+    if (lastStreamUrlRef.current !== activeStreamUrl) {
+      lastStreamUrlRef.current = activeStreamUrl;
+      autoRetryRef.current = 0;
+    }
     setError(null);
-    setIsRetrying(false);
-    setRetryCount(0);
+    if (!pendingRetryRef.current) {
+      setIsRetrying(false);
+      setRetryCount(0);
+    }
+    pendingRetryRef.current = false;
     setCurrentTime(0);
     setDuration(0);
     setNextEpisodeDismissed(false);
@@ -874,16 +881,61 @@ export default function Player({
       }
     } else {
       // Non-HLS stream (MP4/MKV etc.) — native player.
-      // Start playback immediately so user gesture is preserved and stream never hangs waiting on a probe.
+      //
+      // Connection-limit-safe sequencing: many IPTV servers allow only ONE
+      // concurrent connection per account. Running the MKV header probe while
+      // the <video> element streams would open a SECOND connection and make
+      // the server drop one of them — the cause of "Failed to play stream" on
+      // roughly every other open. So for un-probed streams we probe FIRST
+      // (while nothing else is connected), then connect to the stream. A
+      // timeout guarantees playback never hangs on a stalled probe.
       video.volume = 1.0;
       video.muted = false;
-      video.src = activeStreamUrl;
-      mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
-      if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
-      video.play().catch(() => setIsPlaying(false));
+
+      let streamStarted = false;
+      const startStream = (staggerMs) => {
+        if (streamStarted) return;
+        streamStarted = true;
+        const connect = () => {
+          if (streamStartCancelled || videoRef.current !== video) return;
+          video.src = activeStreamUrl;
+          mediaRef.current?.setAttribute('data-current-src', activeStreamUrl);
+          if (video.textTracks) { video.textTracks.onaddtrack = inspectNativeTracks; video.textTracks.onchange = inspectNativeTracks; }
+          video.play().catch(() => setIsPlaying(false));
+        };
+        // Small stagger gives the server time to release the previous session slot
+        if (staggerMs > 0) setTimeout(connect, staggerMs);
+        else connect();
+      };
+
+      const cachedProbe = probedSubtitleTracksRef.current;
+      if (!isLive && probedStreamUrlRef.current !== activeStreamUrl && cachedProbe.url !== activeStreamUrl) {
+        // 1) Probe header tracks FIRST over the only available connection
+        probedStreamUrlRef.current = activeStreamUrl;
+        console.log('[Player] Probing MKV header BEFORE stream connect (single-connection safe)...');
+        Promise.race([
+          probeMkvEmbeddedTracks(activeStreamUrl),
+          new Promise((resolve) => setTimeout(() => resolve(null), 6000)),
+        ])
+          .then((result) => {
+            if (result) {
+              const mapped = applyMkvProbeResults(result);
+              probedSubtitleTracksRef.current = { url: activeStreamUrl, tracks: mapped };
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            // 2) THEN connect the stream — never hang playback on the probe
+            startStream(300);
+          });
+      } else {
+        // Already probed or cached from an earlier open — stagger briefly, connect
+        startStream(400);
+      }
     }
 
   return () => {
+      streamStartCancelled = true;
       flushPlaybackProgress();
       if (profile && currentChannel?.stream_id) {
         closeStreamSession(profile.serverUrl, profile.username, profile.password, currentChannel.stream_id);
@@ -920,7 +972,7 @@ export default function Player({
         }
       }
     };
-  }, [activeStreamUrl, isLive, externalSubtitleTracks]);
+  }, [activeStreamUrl, isLive, externalSubtitleTracks, reloadKey]);
 
   const syncHlsTracks = (hls) => {
     // ── Audio tracks ──────────────────────────────────────────────────────────
@@ -1235,7 +1287,37 @@ export default function Player({
             return;
           }
 
+          // Connection-limit-aware auto-retry: many IPTV servers allow a single
+          // connection per account and need a moment to release the slot after a
+          // dropped/failed stream. Tell the server to close the session, then
+          // reconnect with exponential backoff (2s → 4s → 8s).
+          const MAX_AUTO_STREAM_RETRIES = 3;
+          if (autoRetryRef.current < MAX_AUTO_STREAM_RETRIES) {
+            autoRetryRef.current += 1;
+            pendingRetryRef.current = true;
+            setIsRetrying(true);
+            setRetryCount(autoRetryRef.current);
+            // Ask the server to release the session slot before reconnecting
+            if (profile && currentChannel?.stream_id) {
+              closeStreamSession(profile.serverUrl, profile.username, profile.password, currentChannel.stream_id);
+            }
+            const backoffMs = 2000 * Math.pow(2, autoRetryRef.current - 1); // 2s, 4s, 8s
+            console.warn(`[Player] Auto-retry #${autoRetryRef.current} in ${backoffMs}ms...`);
+            if (retryTimeoutRef.current) clearTimeout(retryTimeoutRef.current);
+            retryTimeoutRef.current = setTimeout(() => setReloadKey((k) => k + 1), backoffMs);
+            return;
+          }
+
           setError('Failed to play stream or media file (Stream offline or server returned error).');
+          setIsRetrying(false);
+        }}
+        onPlaying={() => {
+          // Actual playback resumed — clear any retry/error UI state
+          autoRetryRef.current = 0;
+          pendingRetryRef.current = false;
+          setIsRetrying(false);
+          setError(null);
+          setRetryCount(0);
         }}
         onEnded={() => {
           if (isSeries && hasNextEpisode) {
@@ -1376,10 +1458,17 @@ export default function Player({
               </button>
             )}
             <button className="back-btn" onClick={() => {
+              // Full reconnect: release the server session slot, then re-run
+              // the stream setup effect (reloadKey) instead of video.load(),
+              // which just re-hammered the same dead connection instantly.
               setIsRetrying(true);
               setError(null);
-              if (hlsRef.current) hlsRef.current.startLoad();
-              else if (videoRef.current) videoRef.current.load();
+              pendingRetryRef.current = true;
+              if (profile && currentChannel?.stream_id) {
+                closeStreamSession(profile.serverUrl, profile.username, profile.password, currentChannel.stream_id);
+              }
+              if (retryTimeoutRef.current) clearTimeout(retryTimeoutRef.current);
+              retryTimeoutRef.current = setTimeout(() => setReloadKey((k) => k + 1), 1000);
             }}>
               Retry Connection
             </button>
